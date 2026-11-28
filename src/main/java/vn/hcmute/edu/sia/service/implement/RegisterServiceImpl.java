@@ -2,7 +2,9 @@ package vn.hcmute.edu.sia.service.implement;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.transaction.annotation.Transactional;
 import vn.hcmute.edu.sia.util.EmailNormalizer;
+import vn.hcmute.edu.sia.validation.PasswordPolicy;
 import java.time.Duration;
+import java.util.UUID;
 import org.springframework.stereotype.Service;
 
 import vn.hcmute.edu.sia.dto.internal.OtpVerificationResult;
@@ -68,9 +70,17 @@ public class RegisterServiceImpl implements RegisterService {
     public RegistrationOtpResponse startRegistration(RegisterRequest request) {
         String email = EmailNormalizer.normalize(request.email());
 
+        PasswordPolicy.validate(request.password());
+
         if (accountRepository.existsByEmail(email)) {
             throw new IllegalStateException("Email already exists.");
         }
+
+        validateCatalogReferences(
+                request.majorId(),
+                request.educationSystemId(),
+                request.cohortId()
+        );
 
         String passwordHash = passwordEncoder.encode(request.password());
 
@@ -199,5 +209,21 @@ public class RegisterServiceImpl implements RegisterService {
         );
 
         pendingRegistrationRepository.deleteByEmail(normalizedEmail);
+    }
+
+    private void validateCatalogReferences(
+            UUID majorId,
+            UUID educationSystemId,
+            UUID cohortId
+    ) {
+        if (majorId != null && !majorRepository.existsById(majorId)) {
+            throw new IllegalArgumentException("Major not found.");
+        }
+        if (educationSystemId != null && !educationSystemRepository.existsById(educationSystemId)) {
+            throw new IllegalArgumentException("Education system not found.");
+        }
+        if (cohortId != null && !cohortRepository.existsById(cohortId)) {
+            throw new IllegalArgumentException("Cohort not found.");
+        }
     }
 }

@@ -17,9 +17,9 @@ public record RegisterRequest(
 
         @NotBlank(message = "Password must not be blank")
         @Size(
-                min = 8,
+                min = 6,
                 max = 72,
-                message = "Password must be between 8 and 72 characters"
+                message = "Password must be between 6 and 72 characters"
         )
         String password,
 
