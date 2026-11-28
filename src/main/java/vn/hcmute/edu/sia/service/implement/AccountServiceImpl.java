@@ -30,7 +30,8 @@ public class AccountServiceImpl implements AccountService {
                 account.getId(),
                 account.getFullName(),
                 account.getEmail(),
-                account.getRole()
+                account.getRole(),
+                account.isPasswordChangeRequired()
         );
     }
 }

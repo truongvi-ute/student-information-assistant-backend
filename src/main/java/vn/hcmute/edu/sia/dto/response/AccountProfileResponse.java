@@ -7,5 +7,15 @@ public record AccountProfileResponse(
         UUID accountId,
         String fullName,
         String email,
-        AccountRole role
-) {}
+        AccountRole role,
+        boolean mustChangePassword
+) {
+    public AccountProfileResponse(
+            UUID accountId,
+            String fullName,
+            String email,
+            AccountRole role
+    ) {
+        this(accountId, fullName, email, role, false);
+    }
+}
