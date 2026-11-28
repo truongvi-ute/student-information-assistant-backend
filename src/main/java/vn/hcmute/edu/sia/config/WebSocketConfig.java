@@ -1,6 +1,6 @@
 package vn.hcmute.edu.sia.config;
 
-import org.springframework.beans.factory.annotation.Configurable;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.messaging.simp.config.ChannelRegistration;
 import org.springframework.messaging.simp.config.MessageBrokerRegistry;
@@ -13,9 +13,14 @@ import vn.hcmute.edu.sia.security.StompAuthenticationInterceptor;
 @EnableWebSocketMessageBroker
 public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
     private final StompAuthenticationInterceptor authenticationInterceptor;
+    private final String frontendOrigin;
 
-    public WebSocketConfig(StompAuthenticationInterceptor authenticationInterceptor) {
+    public WebSocketConfig(
+            StompAuthenticationInterceptor authenticationInterceptor,
+            @Value("${app.frontend-origin}") String frontendOrigin
+    ) {
         this.authenticationInterceptor = authenticationInterceptor;
+        this.frontendOrigin = frontendOrigin;
     }
 
     @Override
@@ -28,7 +33,7 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
     @Override
     public void registerStompEndpoints(StompEndpointRegistry registry) {
         registry.addEndpoint("/chat-websocket")
-                .setAllowedOrigins("http://localhost:3000").withSockJS();
+                .setAllowedOrigins(frontendOrigin).withSockJS();
     }
 
     @Override
