@@ -83,26 +83,26 @@ public class DocumentController {
     }
 
     @GetMapping("/{documentId}/content")
-    @PreAuthorize("isAuthenticated()")
     public ResponseEntity<DocumentContentResponse> getDocumentContent(
             @AuthenticationPrincipal AccountPrincipal principal,
             @PathVariable UUID documentId
     ) {
+        UUID requesterId = principal != null ? principal.getAccountId() : null;
         DocumentContentResponse response = documentService.getDocumentContent(
-                principal.getAccountId(),
+                requesterId,
                 documentId
         );
         return ResponseEntity.ok(response);
     }
 
     @GetMapping("/{documentId}/preview")
-    @PreAuthorize("isAuthenticated()")
     public ResponseEntity<byte[]> previewDocument(
             @AuthenticationPrincipal AccountPrincipal principal,
             @PathVariable UUID documentId
     ) {
+        UUID requesterId = principal != null ? principal.getAccountId() : null;
         DownloadedDocumentFile file = documentService.previewDocument(
-                principal.getAccountId(),
+                requesterId,
                 documentId
         );
         return buildFileResponse(
@@ -114,13 +114,13 @@ public class DocumentController {
     }
 
     @GetMapping("/{documentId}/download")
-    @PreAuthorize("isAuthenticated()")
     public ResponseEntity<byte[]> downloadDocument(
             @AuthenticationPrincipal AccountPrincipal principal,
             @PathVariable UUID documentId
     ) {
+        UUID requesterId = principal != null ? principal.getAccountId() : null;
         DownloadedDocumentFile file = documentService.downloadDocument(
-                principal.getAccountId(),
+                requesterId,
                 documentId
         );
         return buildFileResponse(

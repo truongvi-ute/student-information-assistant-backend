@@ -10,6 +10,7 @@ import tools.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -66,9 +67,16 @@ public class SecurityConfig {
                         "/api/auth/forgot-password/resend-otp",
                         "/api/auth/forgot-password/verify-otp",
                         "/api/auth/reset-password",
+                                "/api/chat/ai/guest/**",
                                 "/api/internal/**",
                                 "/chat-websocket",
                                 "/chat-websocket/**"
+                        ).permitAll()
+                        .requestMatchers(
+                                HttpMethod.GET,
+                                "/api/documents/*/content",
+                                "/api/documents/*/preview",
+                                "/api/documents/*/download"
                         ).permitAll()
 
                         .anyRequest().authenticated()
