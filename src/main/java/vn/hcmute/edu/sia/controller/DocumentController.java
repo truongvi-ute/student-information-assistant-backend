@@ -53,7 +53,7 @@ public class DocumentController {
     }
 
     @PutMapping("/{documentId}/draft")
-    @PreAuthorize("hasAnyRole('ADVISOR', 'ADMIN')")
+    @PreAuthorize("hasRole('ADVISOR')")
     public ResponseEntity<Void> updateDraft(
             @AuthenticationPrincipal AccountPrincipal principal,
             @PathVariable UUID documentId,

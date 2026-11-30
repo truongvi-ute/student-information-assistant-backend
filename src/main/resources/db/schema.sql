@@ -217,11 +217,6 @@ CREATE UNIQUE INDEX uq_document_rag_requests_one_pending
 	ON document_rag_requests (document_id)
 	WHERE status = 'PENDING';
 
-CREATE TABLE document_storage_cleanup (
-	storage_path TEXT PRIMARY KEY,
-	retry_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-
 
 CREATE TABLE notifications (
 	notification_id UUID,

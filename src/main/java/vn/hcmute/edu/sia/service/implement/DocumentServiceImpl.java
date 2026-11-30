@@ -5,10 +5,12 @@ import java.util.List;
 import java.util.UUID;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.server.ResponseStatusException;
 import vn.hcmute.edu.sia.dto.internal.DownloadedDocumentFile;
 import vn.hcmute.edu.sia.dto.internal.StoredDocumentFile;
@@ -34,6 +36,7 @@ import vn.hcmute.edu.sia.validation.DocumentUploadValidator;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class DocumentServiceImpl implements DocumentService {
 
     private final AccountRepository accountRepository;
@@ -41,7 +44,6 @@ public class DocumentServiceImpl implements DocumentService {
     private final DocumentStorageService documentStorageService;
     private final DocumentUploadValidator documentUploadValidator;
     private final DocumentRagRequestRepository requestRepository;
-    private final JdbcTemplate jdbcTemplate;
 
     @Override
     @Transactional
@@ -98,28 +100,38 @@ public class DocumentServiceImpl implements DocumentService {
     @Override
     @Transactional
     public void updateDraft(UUID requesterId, UUID documentId, CreateDocumentUpdateRequest request) {
-        Document document = requireEditableDraft(requesterId, documentId, true);
+        Document document = requireEditableDraft(requesterId, documentId);
         document.updateDraftMetadata(request.getTitle(), request.getDescription(), request.getAllowDownload());
     }
 
     @Override
     @Transactional
     public void deleteDraft(UUID advisorId, UUID documentId) {
-        Document document = requireEditableDraft(advisorId, documentId, false);
+        Document document = requireEditableDraft(advisorId, documentId);
         requestRepository.keepDeletedDocumentHistory(
                 document, DocumentRequestStatus.REJECTED, documentId, document.getTitle()
         );
-        jdbcTemplate.update("INSERT INTO document_storage_cleanup (storage_path) VALUES (?)", document.getStoragePath());
+        String storagePath = document.getStoragePath();
         documentRepository.delete(document);
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                try {
+                    documentStorageService.delete(storagePath);
+                } catch (IOException | RuntimeException exception) {
+                    log.warn("Could not delete draft file from storage: documentId={}, path={}", documentId, storagePath, exception);
+                }
+            }
+        });
     }
 
-    private Document requireEditableDraft(UUID requesterId, UUID documentId, boolean allowAdmin) {
+    private Document requireEditableDraft(UUID requesterId, UUID documentId) {
         Account requester = requireActiveAccount(requesterId);
         Document document = documentRepository.findByIdForUpdate(documentId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Document was not found"));
         boolean ownsDraft = requester.getRole() == AccountRole.ADVISOR
                 && document.getUploadedBy().getId().equals(requesterId);
-        if (!ownsDraft && !(allowAdmin && requester.getRole() == AccountRole.ADMIN)) {
+        if (!ownsDraft) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "You cannot modify this draft");
         }
         if (document.getLifecycleStatus() != DocumentLifecycleStatus.DRAFT
