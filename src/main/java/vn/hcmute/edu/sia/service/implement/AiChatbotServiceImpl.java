@@ -289,7 +289,7 @@ public class AiChatbotServiceImpl implements AiChatbotService {
             return null;
         }
         return switch (senderType) {
-            case STUDENT -> "user";
+            case STUDENT, GUEST -> "user";
             case AI -> "assistant";
             case ADVISOR -> null;
         };
