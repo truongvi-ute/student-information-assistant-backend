@@ -1,6 +1,7 @@
 package vn.hcmute.edu.sia.service;
 
 import java.lang.reflect.Field;
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -24,11 +25,14 @@ import vn.hcmute.edu.sia.dto.internal.AiServiceChatHistoryMessage;
 import vn.hcmute.edu.sia.dto.internal.AiServiceChatRequest;
 import vn.hcmute.edu.sia.dto.internal.AiServiceChatResponse;
 import vn.hcmute.edu.sia.dto.internal.AiServiceSourceCitation;
+import vn.hcmute.edu.sia.dto.internal.GuestChatSession;
+import vn.hcmute.edu.sia.dto.internal.GuestChatTurnResult;
 import vn.hcmute.edu.sia.dto.request.CreateAiConversationRequest;
 import vn.hcmute.edu.sia.dto.request.SendAiMessageRequest;
 import vn.hcmute.edu.sia.dto.response.AiChatbotHistoryResponse;
 import vn.hcmute.edu.sia.dto.response.AiChatbotTurnResponse;
 import vn.hcmute.edu.sia.dto.response.AiConversationResponse;
+import vn.hcmute.edu.sia.dto.response.GuestChatSessionResponse;
 import vn.hcmute.edu.sia.entity.AIConversation;
 import vn.hcmute.edu.sia.entity.AIMessage;
 import vn.hcmute.edu.sia.entity.Account;
@@ -44,6 +48,7 @@ import vn.hcmute.edu.sia.repository.AccountRepository;
 import vn.hcmute.edu.sia.repository.ChatConversationRepository;
 import vn.hcmute.edu.sia.repository.ChatMessageRepository;
 import vn.hcmute.edu.sia.repository.DocumentRepository;
+import vn.hcmute.edu.sia.repository.GuestChatSessionRepository;
 import vn.hcmute.edu.sia.service.implement.AiChatbotServiceImpl;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -54,6 +59,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -63,6 +69,7 @@ class AiChatbotServiceImplTest {
     @Mock private ChatConversationRepository conversationRepository;
     @Mock private ChatMessageRepository messageRepository;
     @Mock private DocumentRepository documentRepository;
+    @Mock private GuestChatSessionRepository guestChatSessionRepository;
     @Mock private AiServiceClient aiServiceClient;
     @Mock private MongoTemplate mongoTemplate;
 
@@ -477,6 +484,209 @@ class AiChatbotServiceImplTest {
                 .isEqualTo("Quy chế học vụ 2024 (đã lưu trữ)");
         assertThat(history.messages().getFirst().citations().getFirst().quotedContent())
                 .isEqualTo("Trích dẫn đã lưu");
+    }
+
+    @Test
+    @DisplayName("Phiên Khách chưa tồn tại hoặc đã hết hạn trả về active=false và 3 lượt còn lại")
+    void getGuestSession_NoSessionOrExpired_ReturnsInactiveZeroTurns() {
+        when(guestChatSessionRepository.findBySessionId("expired-sid")).thenReturn(Optional.empty());
+
+        GuestChatSessionResponse nullSession = aiChatbotService.getGuestSession(null);
+        GuestChatSessionResponse blankSession = aiChatbotService.getGuestSession("   ");
+        GuestChatSessionResponse expiredSession = aiChatbotService.getGuestSession("expired-sid");
+
+        for (GuestChatSessionResponse response : List.of(nullSession, blankSession, expiredSession)) {
+            assertThat(response.active()).isFalse();
+            assertThat(response.usedTurns()).isZero();
+            assertThat(response.maxTurns()).isEqualTo(3);
+            assertThat(response.remainingTurns()).isEqualTo(3);
+        }
+        verify(guestChatSessionRepository, never()).findBySessionId(null);
+        verify(guestChatSessionRepository, never()).findBySessionId("   ");
+    }
+
+    @Test
+    @DisplayName("Khách hỏi lượt đầu lưu phiên vào Redis với TTL 20 phút, trả citations và không ghi MongoDB")
+    void askGuestQuestion_FirstTurnSuccess_SavesRedisWith20MinTtlAndReturnsCitations() throws Exception {
+        Document eligibleDoc = new Document(
+                activeAdvisor,
+                "Quy chế học bổng 2026",
+                null,
+                true,
+                "hoc_bong.pdf",
+                "documents/hoc_bong.pdf",
+                "application/pdf",
+                1024L,
+                "e".repeat(64)
+        );
+        setField(eligibleDoc, "id", documentId);
+        eligibleDoc.completeRagIndexing();
+
+        when(documentRepository.findRagEligibleDocumentIds()).thenReturn(List.of(documentId));
+        when(documentRepository.findAllById(anyCollection())).thenReturn(List.of(eligibleDoc));
+
+        AiServiceSourceCitation sourceCitation = new AiServiceSourceCitation(
+                documentId.toString(),
+                "hoc_bong.pdf",
+                2,
+                1,
+                10,
+                80,
+                0.94,
+                "Sinh viên có điểm trung bình từ 3.2 trở lên."
+        );
+        when(aiServiceClient.chat(any(AiServiceChatRequest.class))).thenReturn(
+                new AiServiceChatResponse(
+                        "Điều kiện nhận học bổng?",
+                        "Sinh viên cần GPA từ 3.2 trở lên.",
+                        List.of(sourceCitation)
+                )
+        );
+
+        GuestChatTurnResult result = aiChatbotService.askGuestQuestion(
+                null,
+                new SendAiMessageRequest("  Điều kiện nhận học bổng?  ", 5)
+        );
+
+        assertThat(result.sessionId()).isNotBlank();
+        assertThat(UUID.fromString(result.sessionId())).isNotNull();
+        assertThat(result.response().usedTurns()).isEqualTo(1);
+        assertThat(result.response().maxTurns()).isEqualTo(3);
+        assertThat(result.response().remainingTurns()).isEqualTo(2);
+        assertThat(result.response().studentMessage().senderType()).isEqualTo(MessageSenderType.GUEST);
+        assertThat(result.response().studentMessage().content()).isEqualTo("Điều kiện nhận học bổng?");
+        assertThat(result.response().studentMessage().citations()).isEmpty();
+        assertThat(result.response().aiMessage().senderType()).isEqualTo(MessageSenderType.AI);
+        assertThat(result.response().aiMessage().citations()).hasSize(1);
+        assertThat(result.response().aiMessage().citations().getFirst().documentId()).isEqualTo(documentId);
+        assertThat(result.response().aiMessage().citations().getFirst().sourceTitle())
+                .isEqualTo("Quy chế học bổng 2026");
+
+        ArgumentCaptor<AiServiceChatRequest> aiRequestCaptor = ArgumentCaptor.forClass(AiServiceChatRequest.class);
+        verify(aiServiceClient).chat(aiRequestCaptor.capture());
+        assertThat(aiRequestCaptor.getValue().allowedDocumentIds()).containsExactly(documentId.toString());
+        assertThat(aiRequestCaptor.getValue().history()).isEmpty();
+
+        ArgumentCaptor<GuestChatSession> sessionCaptor = ArgumentCaptor.forClass(GuestChatSession.class);
+        verify(guestChatSessionRepository).save(
+                eq(result.sessionId()),
+                sessionCaptor.capture(),
+                eq(Duration.ofMinutes(20))
+        );
+        GuestChatSession savedSession = sessionCaptor.getValue();
+        assertThat(savedSession.usedTurns()).isEqualTo(1);
+        assertThat(savedSession.history()).containsExactly(
+                new AiServiceChatHistoryMessage("user", "Điều kiện nhận học bổng?"),
+                new AiServiceChatHistoryMessage("assistant", "Sinh viên cần GPA từ 3.2 trở lên.")
+        );
+
+        verifyNoInteractions(conversationRepository, messageRepository, mongoTemplate);
+    }
+
+    @Test
+    @DisplayName("Khách hỏi nối tiếp truyền history từ Redis sang AI-Service và giữ tối đa 4 tin gần nhất")
+    void askGuestQuestion_SecondTurn_ForwardsPreviousHistoryToAiService() {
+        List<AiServiceChatHistoryMessage> turn1History = List.of(
+                new AiServiceChatHistoryMessage("user", "Ngành CNTT học bao nhiêu tín chỉ?"),
+                new AiServiceChatHistoryMessage("assistant", "Ngành CNTT có 150 tín chỉ.")
+        );
+        when(guestChatSessionRepository.findBySessionId("guest-sid-2"))
+                .thenReturn(Optional.of(new GuestChatSession(1, turn1History)));
+        when(documentRepository.findRagEligibleDocumentIds()).thenReturn(List.of(documentId));
+        when(aiServiceClient.chat(any(AiServiceChatRequest.class))).thenReturn(
+                new AiServiceChatResponse("Học mấy năm?", "Thời gian chuẩn là 4 năm.", List.of())
+        );
+
+        GuestChatTurnResult turn2Result = aiChatbotService.askGuestQuestion(
+                "guest-sid-2",
+                new SendAiMessageRequest("Học mấy năm?", null)
+        );
+
+        ArgumentCaptor<AiServiceChatRequest> turn2RequestCaptor = ArgumentCaptor.forClass(AiServiceChatRequest.class);
+        verify(aiServiceClient).chat(turn2RequestCaptor.capture());
+        assertThat(turn2RequestCaptor.getValue().history()).isEqualTo(turn1History);
+
+        ArgumentCaptor<GuestChatSession> turn2SessionCaptor = ArgumentCaptor.forClass(GuestChatSession.class);
+        verify(guestChatSessionRepository).save(
+                eq("guest-sid-2"),
+                turn2SessionCaptor.capture(),
+                eq(Duration.ofMinutes(20))
+        );
+        List<AiServiceChatHistoryMessage> turn2SavedHistory = turn2SessionCaptor.getValue().history();
+        assertThat(turn2Result.sessionId()).isEqualTo("guest-sid-2");
+        assertThat(turn2Result.response().usedTurns()).isEqualTo(2);
+        assertThat(turn2Result.response().remainingTurns()).isEqualTo(1);
+        assertThat(turn2SavedHistory).hasSize(4);
+
+        when(guestChatSessionRepository.findBySessionId("guest-sid-3"))
+                .thenReturn(Optional.of(new GuestChatSession(2, turn2SavedHistory)));
+        when(aiServiceClient.chat(any(AiServiceChatRequest.class))).thenReturn(
+                new AiServiceChatResponse("Còn chuẩn đầu ra?", "Cần hoàn thành đồ án tốt nghiệp.", List.of())
+        );
+
+        GuestChatTurnResult turn3Result = aiChatbotService.askGuestQuestion(
+                "guest-sid-3",
+                new SendAiMessageRequest("Còn chuẩn đầu ra?", null)
+        );
+
+        ArgumentCaptor<GuestChatSession> turn3SessionCaptor = ArgumentCaptor.forClass(GuestChatSession.class);
+        verify(guestChatSessionRepository).save(
+                eq("guest-sid-3"),
+                turn3SessionCaptor.capture(),
+                eq(Duration.ofMinutes(20))
+        );
+        assertThat(turn3Result.response().usedTurns()).isEqualTo(3);
+        assertThat(turn3Result.response().remainingTurns()).isZero();
+        assertThat(turn3SessionCaptor.getValue().history()).containsExactly(
+                new AiServiceChatHistoryMessage("user", "Học mấy năm?"),
+                new AiServiceChatHistoryMessage("assistant", "Thời gian chuẩn là 4 năm."),
+                new AiServiceChatHistoryMessage("user", "Còn chuẩn đầu ra?"),
+                new AiServiceChatHistoryMessage("assistant", "Cần hoàn thành đồ án tốt nghiệp.")
+        );
+    }
+
+    @Test
+    @DisplayName("Không trừ lượt phiên Khách khi sia-ai-service gặp lỗi")
+    void askGuestQuestion_WhenAiServiceFails_DoesNotConsumeTurn() {
+        when(guestChatSessionRepository.findBySessionId("guest-sid-err"))
+                .thenReturn(Optional.of(new GuestChatSession(1, List.of(
+                        new AiServiceChatHistoryMessage("user", "Q1"),
+                        new AiServiceChatHistoryMessage("assistant", "A1")
+                ))));
+        when(documentRepository.findRagEligibleDocumentIds()).thenReturn(List.of(documentId));
+        when(aiServiceClient.chat(any(AiServiceChatRequest.class)))
+                .thenThrow(new AiServiceException(HttpStatus.GATEWAY_TIMEOUT, "Timeout"));
+
+        assertThatThrownBy(() -> aiChatbotService.askGuestQuestion(
+                "guest-sid-err",
+                new SendAiMessageRequest("Câu hỏi lỗi", 5)
+        )).isInstanceOf(AiServiceException.class);
+
+        verify(guestChatSessionRepository, never()).save(any(), any(), any());
+        verifyNoInteractions(conversationRepository, messageRepository, mongoTemplate);
+    }
+
+    @Test
+    @DisplayName("Chặn lượt hỏi thứ 4 của phiên Khách với mã 429 Too Many Requests")
+    void askGuestQuestion_WhenReachedMax3Turns_Throws429TooManyRequests() {
+        when(guestChatSessionRepository.findBySessionId("guest-sid-full"))
+                .thenReturn(Optional.of(new GuestChatSession(3, List.of(
+                        new AiServiceChatHistoryMessage("user", "Q2"),
+                        new AiServiceChatHistoryMessage("assistant", "A2"),
+                        new AiServiceChatHistoryMessage("user", "Q3"),
+                        new AiServiceChatHistoryMessage("assistant", "A3")
+                ))));
+
+        assertThatThrownBy(() -> aiChatbotService.askGuestQuestion(
+                "guest-sid-full",
+                new SendAiMessageRequest("Câu hỏi thứ 4", 5)
+        ))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(ex -> ((ResponseStatusException) ex).getStatusCode())
+                .isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+
+        verifyNoInteractions(aiServiceClient);
+        verify(guestChatSessionRepository, never()).save(any(), any(), any());
     }
 
     private static void setField(Object target, String fieldName, Object value) throws Exception {

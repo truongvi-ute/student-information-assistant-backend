@@ -403,6 +403,89 @@ class DocumentServiceImplTest {
                 .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN));
     }
 
+    @Test
+    @DisplayName("Khách xem được content và preview tài liệu ACTIVE + READY ngay cả khi allowDownload = false")
+    void guestCanReadActiveReadyDocumentContentAndPreview() throws Exception {
+        UUID docId = UUID.randomUUID();
+        Document activeDoc = new Document(advisor, "Quy chế công khai", null, false, "public.pdf", "documents/public.pdf", "application/pdf", 100L, "f".repeat(64));
+        setId(activeDoc, docId);
+        activeDoc.completeRagIndexing();
+
+        when(documentRepository.findById(docId)).thenReturn(Optional.of(activeDoc));
+        when(documentStorageService.loadUtf8Text("extracted/" + docId + ".md")).thenReturn("# Công khai");
+        when(documentStorageService.loadBytes("documents/public.pdf")).thenReturn("guest-preview".getBytes());
+
+        DocumentContentResponse content = documentService.getDocumentContent(null, docId);
+        DownloadedDocumentFile preview = documentService.previewDocument(null, docId);
+
+        assertThat(content.documentId()).isEqualTo(docId);
+        assertThat(content.markdownContent()).isEqualTo("# Công khai");
+        assertThat(content.allowDownload()).isFalse();
+        assertThat(preview.originalFilename()).isEqualTo("public.pdf");
+        assertThat(preview.content()).isEqualTo("guest-preview".getBytes());
+        assertThat(preview.allowDownload()).isFalse();
+        verifyNoInteractions(accountRepository);
+    }
+
+    @Test
+    @DisplayName("Khách chỉ tải được file gốc của tài liệu ACTIVE + READY khi allowDownload = true")
+    void guestCannotDownloadWhenAllowDownloadIsFalse() throws Exception {
+        UUID blockedDocId = UUID.randomUUID();
+        Document nonDownloadable = new Document(advisor, "Chỉ xem", null, false, "view.pdf", "documents/view.pdf", "application/pdf", 100L, "1".repeat(64));
+        setId(nonDownloadable, blockedDocId);
+        nonDownloadable.completeRagIndexing();
+
+        UUID allowedDocId = UUID.randomUUID();
+        Document downloadable = new Document(advisor, "Cho phép tải", null, true, "dl.pdf", "documents/dl.pdf", "application/pdf", 100L, "2".repeat(64));
+        setId(downloadable, allowedDocId);
+        downloadable.completeRagIndexing();
+
+        when(documentRepository.findById(blockedDocId)).thenReturn(Optional.of(nonDownloadable));
+        when(documentRepository.findById(allowedDocId)).thenReturn(Optional.of(downloadable));
+        when(documentStorageService.loadBytes("documents/dl.pdf")).thenReturn("download-bytes".getBytes());
+
+        assertThatThrownBy(() -> documentService.downloadDocument(null, blockedDocId))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN));
+
+        DownloadedDocumentFile downloaded = documentService.downloadDocument(null, allowedDocId);
+        assertThat(downloaded.originalFilename()).isEqualTo("dl.pdf");
+        assertThat(downloaded.content()).isEqualTo("download-bytes".getBytes());
+        assertThat(downloaded.allowDownload()).isTrue();
+        verifyNoInteractions(accountRepository);
+    }
+
+    @Test
+    @DisplayName("Khách bị chặn 403 trên content, preview và download đối với tài liệu DRAFT hoặc ARCHIVED")
+    void guestCannotAccessDraftOrArchivedDocument() throws Exception {
+        UUID draftId = UUID.randomUUID();
+        Document draftDoc = new Document(advisor, "Nháp", null, true, "draft.pdf", "documents/draft.pdf", "application/pdf", 100L, "3".repeat(64));
+        setId(draftDoc, draftId);
+
+        UUID archivedId = UUID.randomUUID();
+        Document archivedDoc = new Document(advisor, "Lưu trữ", null, true, "arch.pdf", "documents/arch.pdf", "application/pdf", 100L, "4".repeat(64));
+        setId(archivedDoc, archivedId);
+        archivedDoc.completeRagIndexing();
+        archivedDoc.archive();
+
+        when(documentRepository.findById(draftId)).thenReturn(Optional.of(draftDoc));
+        when(documentRepository.findById(archivedId)).thenReturn(Optional.of(archivedDoc));
+
+        for (UUID docId : List.of(draftId, archivedId)) {
+            assertThatThrownBy(() -> documentService.getDocumentContent(null, docId))
+                    .isInstanceOf(ResponseStatusException.class)
+                    .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN));
+            assertThatThrownBy(() -> documentService.previewDocument(null, docId))
+                    .isInstanceOf(ResponseStatusException.class)
+                    .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN));
+            assertThatThrownBy(() -> documentService.downloadDocument(null, docId))
+                    .isInstanceOf(ResponseStatusException.class)
+                    .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN));
+        }
+
+        verifyNoInteractions(documentStorageService, accountRepository);
+    }
+
     private static void setAccountId(Account account, UUID id) throws Exception {
         Field field = Account.class.getDeclaredField("id");
         field.setAccessible(true);
