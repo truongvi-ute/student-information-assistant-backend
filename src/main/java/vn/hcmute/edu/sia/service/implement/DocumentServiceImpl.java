@@ -98,14 +98,14 @@ public class DocumentServiceImpl implements DocumentService {
     @Override
     @Transactional
     public void updateDraft(UUID requesterId, UUID documentId, CreateDocumentUpdateRequest request) {
-        Document document = requireEditableDraft(requesterId, documentId, true);
+        Document document = requireEditableDraft(requesterId, documentId);
         document.updateDraftMetadata(request.getTitle(), request.getDescription(), request.getAllowDownload());
     }
 
     @Override
     @Transactional
     public void deleteDraft(UUID advisorId, UUID documentId) {
-        Document document = requireEditableDraft(advisorId, documentId, false);
+        Document document = requireEditableDraft(advisorId, documentId);
         requestRepository.keepDeletedDocumentHistory(
                 document, DocumentRequestStatus.REJECTED, documentId, document.getTitle()
         );
@@ -113,13 +113,13 @@ public class DocumentServiceImpl implements DocumentService {
         documentRepository.delete(document);
     }
 
-    private Document requireEditableDraft(UUID requesterId, UUID documentId, boolean allowAdmin) {
+    private Document requireEditableDraft(UUID requesterId, UUID documentId) {
         Account requester = requireActiveAccount(requesterId);
         Document document = documentRepository.findByIdForUpdate(documentId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Document was not found"));
         boolean ownsDraft = requester.getRole() == AccountRole.ADVISOR
                 && document.getUploadedBy().getId().equals(requesterId);
-        if (!ownsDraft && !(allowAdmin && requester.getRole() == AccountRole.ADMIN)) {
+        if (!ownsDraft) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "You cannot modify this draft");
         }
         if (document.getLifecycleStatus() != DocumentLifecycleStatus.DRAFT

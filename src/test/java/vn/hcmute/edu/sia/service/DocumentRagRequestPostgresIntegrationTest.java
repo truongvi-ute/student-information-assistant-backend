@@ -195,6 +195,23 @@ class DocumentRagRequestPostgresIntegrationTest {
     }
 
     @Test
+    void adminAndOtherAdvisorCannotEditAnUnsubmittedDraft() {
+        Document doc = documentRepository.saveAndFlush(new Document(
+                advisor, "Draft", "Original", true, "file.pdf", "draft/owned.pdf", "application/pdf", 10, "a".repeat(64)
+        ));
+        var metadata = new CreateDocumentUpdateRequest("Edited", null, false);
+        for (Account requester : List.of(admin, otherAdvisor)) {
+            assertThatThrownBy(() -> documentService.updateDraft(requester.getId(), doc.getId(), metadata))
+                    .isInstanceOf(ResponseStatusException.class)
+                    .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN));
+        }
+        Document original = documentRepository.findById(doc.getId()).orElseThrow();
+        assertThat(original.getTitle()).isEqualTo("Draft");
+        assertThat(original.getDescription()).isEqualTo("Original");
+        assertThat(original.isAllowDownload()).isTrue();
+    }
+
+    @Test
     void rejectedDraftCanBeEditedAndDeletedWithoutLosingReviewHistory() {
         Document doc = documentRepository.saveAndFlush(new Document(
                 advisor, "Draft", "Original", true, "file.pdf", "draft/deleted.pdf", "application/pdf", 10, "a".repeat(64)
@@ -202,7 +219,8 @@ class DocumentRagRequestPostgresIntegrationTest {
         var metadata = new CreateDocumentUpdateRequest("Edited", null, false);
         UUID requestId = requestService.createAddRequest(advisor.getId(), doc.getId());
         assertThatThrownBy(() -> documentService.updateDraft(advisor.getId(), doc.getId(), metadata))
-                .isInstanceOf(ResponseStatusException.class);
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
         assertThatThrownBy(() -> documentService.deleteDraft(advisor.getId(), doc.getId()))
                 .isInstanceOf(ResponseStatusException.class);
 
