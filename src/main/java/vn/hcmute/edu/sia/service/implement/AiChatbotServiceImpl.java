@@ -1,11 +1,14 @@
 package vn.hcmute.edu.sia.service.implement;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -23,6 +26,8 @@ import vn.hcmute.edu.sia.dto.internal.AiServiceChatHistoryMessage;
 import vn.hcmute.edu.sia.dto.internal.AiServiceChatRequest;
 import vn.hcmute.edu.sia.dto.internal.AiServiceChatResponse;
 import vn.hcmute.edu.sia.dto.internal.AiServiceSourceCitation;
+import vn.hcmute.edu.sia.dto.internal.GuestChatSession;
+import vn.hcmute.edu.sia.dto.internal.GuestChatTurnResult;
 import vn.hcmute.edu.sia.dto.request.CreateAiConversationRequest;
 import vn.hcmute.edu.sia.dto.request.SendAiMessageRequest;
 import vn.hcmute.edu.sia.dto.response.AiChatbotHistoryResponse;
@@ -30,6 +35,8 @@ import vn.hcmute.edu.sia.dto.response.AiChatbotTurnResponse;
 import vn.hcmute.edu.sia.dto.response.AiCitationResponse;
 import vn.hcmute.edu.sia.dto.response.AiConversationResponse;
 import vn.hcmute.edu.sia.dto.response.AiMessageResponse;
+import vn.hcmute.edu.sia.dto.response.GuestChatSessionResponse;
+import vn.hcmute.edu.sia.dto.response.GuestChatTurnResponse;
 import vn.hcmute.edu.sia.entity.AIConversation;
 import vn.hcmute.edu.sia.entity.AIMessage;
 import vn.hcmute.edu.sia.entity.Account;
@@ -45,6 +52,7 @@ import vn.hcmute.edu.sia.repository.AccountRepository;
 import vn.hcmute.edu.sia.repository.ChatConversationRepository;
 import vn.hcmute.edu.sia.repository.ChatMessageRepository;
 import vn.hcmute.edu.sia.repository.DocumentRepository;
+import vn.hcmute.edu.sia.repository.GuestChatSessionRepository;
 import vn.hcmute.edu.sia.service.AiChatbotService;
 import vn.hcmute.edu.sia.service.AiServiceClient;
 
@@ -54,14 +62,19 @@ public class AiChatbotServiceImpl implements AiChatbotService {
 
     private static final String AI_CONVERSATION_TYPE = "AI";
     private static final int DEFAULT_TOP_K = 5;
+    private static final int MAX_QUESTION_LENGTH = 2000;
     private static final int MAX_HISTORY_MESSAGES = 6;
     private static final int MAX_AUTO_TITLE_LENGTH = 60;
     private static final int MAX_PREVIEW_MESSAGE_LENGTH = 120;
+    private static final int GUEST_MAX_TURNS = 3;
+    private static final Duration GUEST_SESSION_TTL = Duration.ofMinutes(20);
+    private static final int GUEST_MAX_HISTORY_MESSAGES = 4;
 
     private final AccountRepository accountRepository;
     private final ChatConversationRepository conversationRepository;
     private final ChatMessageRepository messageRepository;
     private final DocumentRepository documentRepository;
+    private final GuestChatSessionRepository guestChatSessionRepository;
     private final AiServiceClient aiServiceClient;
     private final MongoTemplate mongoTemplate;
 
@@ -137,19 +150,13 @@ public class AiChatbotServiceImpl implements AiChatbotService {
             String conversationId,
             SendAiMessageRequest request
     ) {
-        if (request == null || request.question() == null || request.question().isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Question must not be blank");
-        }
-
-        int topK = request.topK() != null ? request.topK() : DEFAULT_TOP_K;
-        if (topK < 1 || topK > 20) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "topK must be between 1 and 20");
-        }
+        ValidatedQuestion validated = validateQuestionAndResolveTopK(request);
 
         requireActiveStudent(studentId);
         AIConversation conversation = requireOwnedConversation(studentId, conversationId);
 
-        String question = request.question().strip();
+        String question = validated.question();
+        int topK = validated.topK();
 
         List<AiServiceChatHistoryMessage> recentHistory = loadRecentHistory(conversation.getId());
         List<String> eligibleDocumentIds = loadRagEligibleDocumentIds();
@@ -204,6 +211,123 @@ public class AiChatbotServiceImpl implements AiChatbotService {
 
         conversation.softDelete();
         conversationRepository.save(conversation);
+    }
+
+    @Override
+    public GuestChatSessionResponse getGuestSession(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return new GuestChatSessionResponse(false, 0, GUEST_MAX_TURNS, GUEST_MAX_TURNS);
+        }
+
+        return guestChatSessionRepository.findBySessionId(sessionId)
+                .map(session -> {
+                    int usedTurns = Math.min(Math.max(session.usedTurns(), 0), GUEST_MAX_TURNS);
+                    int remainingTurns = GUEST_MAX_TURNS - usedTurns;
+                    return new GuestChatSessionResponse(true, usedTurns, GUEST_MAX_TURNS, remainingTurns);
+                })
+                .orElseGet(() -> new GuestChatSessionResponse(false, 0, GUEST_MAX_TURNS, GUEST_MAX_TURNS));
+    }
+
+    @Override
+    public GuestChatTurnResult askGuestQuestion(String sessionId, SendAiMessageRequest request) {
+        ValidatedQuestion validated = validateQuestionAndResolveTopK(request);
+
+        Optional<GuestChatSession> existingSession = (sessionId != null && !sessionId.isBlank())
+                ? guestChatSessionRepository.findBySessionId(sessionId)
+                : Optional.empty();
+        String resolvedSessionId = existingSession.isPresent()
+                ? sessionId.strip()
+                : UUID.randomUUID().toString();
+        GuestChatSession currentSession = existingSession.orElseGet(
+                () -> new GuestChatSession(0, List.of())
+        );
+
+        if (currentSession.usedTurns() >= GUEST_MAX_TURNS) {
+            throw new ResponseStatusException(
+                    HttpStatus.TOO_MANY_REQUESTS,
+                    "Guest session has reached the maximum of 3 questions."
+            );
+        }
+
+        List<String> eligibleDocumentIds = loadRagEligibleDocumentIds();
+        Instant studentSentAt = Instant.now();
+
+        AiServiceChatResponse aiResponse = aiServiceClient.chat(
+                new AiServiceChatRequest(
+                        validated.question(),
+                        validated.topK(),
+                        currentSession.history(),
+                        eligibleDocumentIds
+                )
+        );
+
+        Map<UUID, Document> documentsById = new HashMap<>();
+        List<Citation> citations = mapCitations(aiResponse.sources(), documentsById);
+        List<AiCitationResponse> citationResponses = buildCitationResponses(citations, documentsById);
+
+        String aiAnswer = aiResponse.answer() != null ? aiResponse.answer() : "";
+        List<AiServiceChatHistoryMessage> updatedHistory = new ArrayList<>(currentSession.history());
+        updatedHistory.add(new AiServiceChatHistoryMessage("user", validated.question()));
+        if (!aiAnswer.isBlank()) {
+            updatedHistory.add(new AiServiceChatHistoryMessage("assistant", aiAnswer.strip()));
+        }
+        if (updatedHistory.size() > GUEST_MAX_HISTORY_MESSAGES) {
+            updatedHistory = new ArrayList<>(
+                    updatedHistory.subList(updatedHistory.size() - GUEST_MAX_HISTORY_MESSAGES, updatedHistory.size())
+            );
+        }
+
+        int nextUsedTurns = currentSession.usedTurns() + 1;
+        int remainingTurns = Math.max(0, GUEST_MAX_TURNS - nextUsedTurns);
+        guestChatSessionRepository.save(
+                resolvedSessionId,
+                new GuestChatSession(nextUsedTurns, updatedHistory),
+                GUEST_SESSION_TTL
+        );
+
+        AiMessageResponse studentMessage = new AiMessageResponse(
+                UUID.randomUUID().toString(),
+                MessageSenderType.GUEST,
+                validated.question(),
+                List.of(),
+                studentSentAt
+        );
+        AiMessageResponse aiMessage = new AiMessageResponse(
+                UUID.randomUUID().toString(),
+                MessageSenderType.AI,
+                aiAnswer,
+                citationResponses,
+                Instant.now()
+        );
+
+        GuestChatTurnResponse response = new GuestChatTurnResponse(
+                studentMessage,
+                aiMessage,
+                nextUsedTurns,
+                GUEST_MAX_TURNS,
+                remainingTurns
+        );
+        return new GuestChatTurnResult(resolvedSessionId, response);
+    }
+
+    private record ValidatedQuestion(String question, int topK) {}
+
+    private ValidatedQuestion validateQuestionAndResolveTopK(SendAiMessageRequest request) {
+        if (request == null || request.question() == null || request.question().isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Question must not be blank");
+        }
+
+        String question = request.question().strip();
+        if (question.length() > MAX_QUESTION_LENGTH) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Question must not exceed 2000 characters");
+        }
+
+        int topK = request.topK() != null ? request.topK() : DEFAULT_TOP_K;
+        if (topK < 1 || topK > 20) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "topK must be between 1 and 20");
+        }
+
+        return new ValidatedQuestion(question, topK);
     }
 
     private Account requireActiveStudent(UUID studentId) {
@@ -433,9 +557,7 @@ public class AiChatbotServiceImpl implements AiChatbotService {
             Map<UUID, Document> documentsById
     ) {
         List<AiCitationResponse> citations = switch (message) {
-            case AIMessage aiMessage -> aiMessage.getCitations().stream()
-                    .map(citation -> toCitationResponse(citation, documentsById))
-                    .toList();
+            case AIMessage aiMessage -> buildCitationResponses(aiMessage.getCitations(), documentsById);
             case UserMessage ignored -> List.of();
             default -> List.of();
         };
@@ -447,6 +569,18 @@ public class AiChatbotServiceImpl implements AiChatbotService {
                 citations,
                 message.getCreatedAt()
         );
+    }
+
+    private List<AiCitationResponse> buildCitationResponses(
+            List<Citation> citations,
+            Map<UUID, Document> documentsById
+    ) {
+        if (citations == null || citations.isEmpty()) {
+            return List.of();
+        }
+        return citations.stream()
+                .map(citation -> toCitationResponse(citation, documentsById))
+                .toList();
     }
 
     private AiCitationResponse toCitationResponse(
