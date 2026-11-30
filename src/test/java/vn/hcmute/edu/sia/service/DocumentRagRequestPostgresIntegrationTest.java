@@ -1,5 +1,6 @@
 package vn.hcmute.edu.sia.service;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -22,6 +23,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 import vn.hcmute.edu.sia.dto.internal.AiServiceIngestRequest;
 import vn.hcmute.edu.sia.dto.internal.AiServiceIngestResponse;
@@ -43,6 +45,8 @@ import vn.hcmute.edu.sia.repository.DocumentRepository;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -62,6 +66,7 @@ class DocumentRagRequestPostgresIntegrationTest {
     }
 
     @Autowired private DataSource dataSource;
+    @Autowired private TransactionTemplate transactionTemplate;
     @Autowired private AccountRepository accountRepository;
     @Autowired private DocumentRepository documentRepository;
     @Autowired private DocumentRagRequestRepository requestRepository;
@@ -212,7 +217,7 @@ class DocumentRagRequestPostgresIntegrationTest {
     }
 
     @Test
-    void rejectedDraftCanBeEditedAndDeletedWithoutLosingReviewHistory() {
+    void rejectedDraftCanBeEditedAndDeletedWithoutLosingReviewHistory() throws IOException {
         Document doc = documentRepository.saveAndFlush(new Document(
                 advisor, "Draft", "Original", true, "file.pdf", "draft/deleted.pdf", "application/pdf", 10, "a".repeat(64)
         ));
@@ -232,10 +237,38 @@ class DocumentRagRequestPostgresIntegrationTest {
 
         documentService.deleteDraft(advisor.getId(), doc.getId());
         assertThat(documentRepository.findById(doc.getId())).isEmpty();
+        verify(documentStorageService).delete(doc.getStoragePath());
         var history = requestService.getMyRequests(advisor.getId()).getFirst();
         assertThat(history.documentId()).isEqualTo(doc.getId());
         assertThat(history.documentTitle()).isEqualTo("Edited");
         assertThat(history.rejectionReason()).isEqualTo("Needs revision");
+    }
+
+    @Test
+    void rolledBackDraftDeletionKeepsStoredFile() throws IOException {
+        Document doc = documentRepository.saveAndFlush(new Document(
+                advisor, "Draft", null, true, "file.pdf", "draft/rollback.pdf", "application/pdf", 10, "a".repeat(64)
+        ));
+        transactionTemplate.executeWithoutResult(status -> {
+            documentService.deleteDraft(advisor.getId(), doc.getId());
+            status.setRollbackOnly();
+        });
+
+        assertThat(documentRepository.existsById(doc.getId())).isTrue();
+        verify(documentStorageService, never()).delete(doc.getStoragePath());
+    }
+
+    @Test
+    void storageFailureAfterCommitLeavesDraftDeleted() throws IOException {
+        Document doc = documentRepository.saveAndFlush(new Document(
+                advisor, "Draft", null, true, "file.pdf", "draft/unavailable.pdf", "application/pdf", 10, "a".repeat(64)
+        ));
+        doThrow(new IOException("Storage unavailable")).when(documentStorageService).delete(doc.getStoragePath());
+
+        documentService.deleteDraft(advisor.getId(), doc.getId());
+
+        assertThat(documentRepository.existsById(doc.getId())).isFalse();
+        verify(documentStorageService).delete(doc.getStoragePath());
     }
 
     @Test

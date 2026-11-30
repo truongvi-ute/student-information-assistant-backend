@@ -5,10 +5,12 @@ import java.util.List;
 import java.util.UUID;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.server.ResponseStatusException;
 import vn.hcmute.edu.sia.dto.internal.DownloadedDocumentFile;
 import vn.hcmute.edu.sia.dto.internal.StoredDocumentFile;
@@ -34,6 +36,7 @@ import vn.hcmute.edu.sia.validation.DocumentUploadValidator;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class DocumentServiceImpl implements DocumentService {
 
     private final AccountRepository accountRepository;
@@ -41,7 +44,6 @@ public class DocumentServiceImpl implements DocumentService {
     private final DocumentStorageService documentStorageService;
     private final DocumentUploadValidator documentUploadValidator;
     private final DocumentRagRequestRepository requestRepository;
-    private final JdbcTemplate jdbcTemplate;
 
     @Override
     @Transactional
@@ -109,8 +111,18 @@ public class DocumentServiceImpl implements DocumentService {
         requestRepository.keepDeletedDocumentHistory(
                 document, DocumentRequestStatus.REJECTED, documentId, document.getTitle()
         );
-        jdbcTemplate.update("INSERT INTO document_storage_cleanup (storage_path) VALUES (?)", document.getStoragePath());
+        String storagePath = document.getStoragePath();
         documentRepository.delete(document);
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                try {
+                    documentStorageService.delete(storagePath);
+                } catch (IOException | RuntimeException exception) {
+                    log.warn("Could not delete draft file from storage: documentId={}, path={}", documentId, storagePath, exception);
+                }
+            }
+        });
     }
 
     private Document requireEditableDraft(UUID requesterId, UUID documentId) {

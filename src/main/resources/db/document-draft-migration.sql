@@ -12,9 +12,4 @@ ALTER TABLE document_rag_requests
             AND deleted_document_title IS NOT NULL AND status = 'REJECTED')
     );
 
-CREATE TABLE document_storage_cleanup (
-    storage_path TEXT PRIMARY KEY,
-    retry_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-
 COMMIT;
