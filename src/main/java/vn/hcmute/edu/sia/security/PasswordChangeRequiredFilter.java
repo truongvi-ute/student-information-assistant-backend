@@ -24,6 +24,7 @@ public class PasswordChangeRequiredFilter extends OncePerRequestFilter {
     private static final String ROLE_ADMIN = "ROLE_ADMIN";
     private static final String ROLE_ADVISOR = "ROLE_ADVISOR";
     private static final String CHANGE_PASSWORD_PATH = "/api/auth/change-password";
+    private static final String CURRENT_USER_PATH = "/api/users/me";
 
     private static final Set<String> ALLOWED_PATHS = Set.of(
             "/api/auth/register",
@@ -88,7 +89,14 @@ public class PasswordChangeRequiredFilter extends OncePerRequestFilter {
     }
 
     private boolean isAllowedEndpoint(HttpServletRequest request) {
+        String path = request.getServletPath();
+        if (path == null || path.isEmpty()) {
+            path = request.getRequestURI();
+        }
+        if ("GET".equalsIgnoreCase(request.getMethod()) && CURRENT_USER_PATH.equals(path)) {
+            return true;
+        }
         return "POST".equalsIgnoreCase(request.getMethod())
-                && ALLOWED_PATHS.contains(request.getServletPath());
+                && ALLOWED_PATHS.contains(path);
     }
 }

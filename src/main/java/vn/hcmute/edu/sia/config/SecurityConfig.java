@@ -1,11 +1,17 @@
 package vn.hcmute.edu.sia.config;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.time.OffsetDateTime;
 import java.util.List;
 
+import jakarta.servlet.http.HttpServletResponse;
 import tools.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
@@ -15,6 +21,7 @@ import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
+import vn.hcmute.edu.sia.dto.response.ApiErrorResponse;
 import vn.hcmute.edu.sia.security.JwtAuthenticationFilter;
 import vn.hcmute.edu.sia.security.PasswordChangeRequiredFilter;
 
@@ -69,6 +76,22 @@ public class SecurityConfig {
 
                 .formLogin(form -> form.disable())
                 .httpBasic(httpBasic -> httpBasic.disable())
+                .exceptionHandling(exception -> exception
+                        .authenticationEntryPoint((request, response, authException) ->
+                                writeErrorResponse(
+                                        response,
+                                        HttpStatus.UNAUTHORIZED,
+                                        "Authentication is required or access token has expired."
+                                )
+                        )
+                        .accessDeniedHandler((request, response, accessDeniedException) ->
+                                writeErrorResponse(
+                                        response,
+                                        HttpStatus.FORBIDDEN,
+                                        "You do not have permission to access this resource."
+                                )
+                        )
+                )
 
                 .addFilterBefore(
                         jwtAuthenticationFilter,
@@ -124,5 +147,24 @@ public class SecurityConfig {
 
                 return source;
         }
-        
+
+        private void writeErrorResponse(
+                HttpServletResponse response,
+                HttpStatus status,
+                String message
+        ) throws IOException {
+                response.setStatus(status.value());
+                response.setCharacterEncoding(StandardCharsets.UTF_8.name());
+                response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+                objectMapper.writeValue(
+                        response.getOutputStream(),
+                        new ApiErrorResponse(
+                                status.value(),
+                                status.getReasonPhrase(),
+                                message,
+                                OffsetDateTime.now()
+                        )
+                );
+        }
+
 }

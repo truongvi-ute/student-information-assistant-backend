@@ -2,8 +2,10 @@ package vn.hcmute.edu.sia.service.implement;
 
 import java.time.Duration;
 
+import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
 
 import vn.hcmute.edu.sia.util.EmailNormalizer;
 import vn.hcmute.edu.sia.dto.request.LoginRequest;
@@ -52,20 +54,23 @@ public class LoginServiceImpl implements LoginService {
         Account account = accountRepository
             .findByEmail(email)
             .orElseThrow(() ->
-                new IllegalArgumentException(
+                new ResponseStatusException(
+                    HttpStatus.UNAUTHORIZED,
                     "Invalid email or password."
                 )
             );
 
         if (account.getAccessStatus() == AccountAccessStatus.BLOCKED) {
-            throw new IllegalStateException(
+            throw new ResponseStatusException(
+                HttpStatus.FORBIDDEN,
                 "Account is blocked."
             );
         }
 
         if (!passwordEncoder.matches(request.password(), account.getPasswordHash())) {
             handleFailedLogin(email);
-            throw new IllegalArgumentException(
+            throw new ResponseStatusException(
+                HttpStatus.UNAUTHORIZED,
                 "Invalid email or password."
             );
         }

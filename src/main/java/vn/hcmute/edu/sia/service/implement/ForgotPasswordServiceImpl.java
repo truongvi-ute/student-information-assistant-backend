@@ -1,8 +1,12 @@
 package vn.hcmute.edu.sia.service.implement;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.Base64;
+import java.util.HexFormat;
 
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -139,7 +143,7 @@ public class ForgotPasswordServiceImpl implements ForgotPasswordService {
         String resetToken = generateResetToken();
 
         passwordResetTokenRepository.save(
-                resetToken,
+                hashResetToken(resetToken),
                 email,
                 RESET_TOKEN_TTL
         );
@@ -161,8 +165,10 @@ public class ForgotPasswordServiceImpl implements ForgotPasswordService {
             );
         }
 
+        String hashedResetToken = hashResetToken(request.resetToken());
+
         String email = passwordResetTokenRepository
-                .findEmailByToken(request.resetToken())
+                .findEmailByToken(hashedResetToken)
                 .orElseThrow(() ->
                         new IllegalArgumentException(
                                 "Reset token is invalid or expired."
@@ -188,12 +194,25 @@ public class ForgotPasswordServiceImpl implements ForgotPasswordService {
 
         accountRepository.save(account);
         refreshTokenService.revokeAll(account.getId());
-        passwordResetTokenRepository.delete(request.resetToken());
+        passwordResetTokenRepository.delete(hashedResetToken);
         otpService.invalidateOtp(email, OtpPurpose.FORGOT_PASSWORD);
 
         return new PasswordResetResponse(
                 "Password has been reset. Please login again."
         );
+    }
+
+    private String hashResetToken(String rawToken) {
+        if (rawToken == null || rawToken.isBlank()) {
+            throw new IllegalArgumentException("Reset token is invalid or expired.");
+        }
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(rawToken.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("SHA-256 is unavailable.", exception);
+        }
     }
 
     private String generateResetToken() {
