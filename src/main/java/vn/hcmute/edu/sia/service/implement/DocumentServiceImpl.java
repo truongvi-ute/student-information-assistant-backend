@@ -164,7 +164,7 @@ public class DocumentServiceImpl implements DocumentService {
     @Override
     @Transactional(readOnly = true)
     public DocumentContentResponse getDocumentContent(UUID requesterId, UUID documentId) {
-        Account requester = requireActiveAccount(requesterId);
+        Account requester = requesterId != null ? requireActiveAccount(requesterId) : null;
         Document document = requireDocument(documentId);
         requireReadableDocument(requesterId, requester, document);
 
@@ -206,7 +206,7 @@ public class DocumentServiceImpl implements DocumentService {
             UUID documentId,
             boolean requireDownloadable
     ) {
-        Account requester = requireActiveAccount(requesterId);
+        Account requester = requesterId != null ? requireActiveAccount(requesterId) : null;
         Document document = requireDocument(documentId);
         requireReadableDocument(requesterId, requester, document);
 
@@ -243,14 +243,15 @@ public class DocumentServiceImpl implements DocumentService {
             );
         }
 
-        if (requester.getRole() == AccountRole.STUDENT && !document.isEligibleForRag()) {
+        if ((requester == null || requester.getRole() == AccountRole.STUDENT)
+                && !document.isEligibleForRag()) {
             throw new ResponseStatusException(
                     HttpStatus.FORBIDDEN,
-                    "This document is not available for students"
+                    "This document is not available for public or student access"
             );
         }
 
-        if (requester.getRole() == AccountRole.ADVISOR) {
+        if (requester != null && requester.getRole() == AccountRole.ADVISOR) {
             if (document.getLifecycleStatus() == DocumentLifecycleStatus.DRAFT
                     && (document.getRagStatus() == RagStatus.PROCESSING
                     || document.getRagStatus() == RagStatus.FAILED)) {
