@@ -18,6 +18,7 @@ import vn.hcmute.edu.sia.dto.request.UploadDocumentRequest;
 import vn.hcmute.edu.sia.dto.response.DocumentContentResponse;
 import vn.hcmute.edu.sia.dto.response.DocumentResponse;
 import vn.hcmute.edu.sia.dto.response.DocumentUploadResponse;
+import vn.hcmute.edu.sia.dto.response.PublicDocumentResponse;
 import vn.hcmute.edu.sia.entity.Account;
 import vn.hcmute.edu.sia.entity.Document;
 import vn.hcmute.edu.sia.enums.AccountAccessStatus;
@@ -32,6 +33,7 @@ import vn.hcmute.edu.sia.validation.DocumentUploadValidator;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -484,6 +486,48 @@ class DocumentServiceImplTest {
         }
 
         verifyNoInteractions(documentStorageService, accountRepository);
+    }
+
+    @Test
+    @DisplayName("getPublicDownloadableDocuments returns mapped public fields and falls back to createdAt")
+    void getPublicDownloadableDocuments_mapsRepositoryResultsCleanly() throws Exception {
+        Account uploader = new Account("Advisor", "advisor@hcmute.edu.vn", "hash", AccountRole.ADVISOR, AccountAccessStatus.ACTIVE, false);
+        UUID firstId = UUID.randomUUID();
+        UUID secondId = UUID.randomUUID();
+
+        Document withUpdatedAt = new Document(
+                uploader, "Quy chế đào tạo", "Bản chính thức", true,
+                "quy_che.pdf", "documents/1.pdf", "application/pdf", 2048L, "a".repeat(64));
+        setId(withUpdatedAt, firstId);
+        Instant created = Instant.parse("2026-11-01T10:00:00Z");
+        Instant updated = Instant.parse("2026-11-28T10:00:00Z");
+        setDocumentTimestamp(withUpdatedAt, "createdAt", created);
+        setDocumentTimestamp(withUpdatedAt, "updatedAt", updated);
+
+        Document withoutUpdatedAt = new Document(
+                uploader, "Biểu mẫu đăng ký", null, true,
+                "bieu_mau.docx", "documents/2.docx",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document", 1024L, "b".repeat(64));
+        setId(withoutUpdatedAt, secondId);
+        setDocumentTimestamp(withoutUpdatedAt, "createdAt", created);
+
+        when(documentRepository.findPublicDownloadableDocuments())
+                .thenReturn(List.of(withUpdatedAt, withoutUpdatedAt));
+
+        List<PublicDocumentResponse> result = documentService.getPublicDownloadableDocuments();
+
+        assertThat(result).hasSize(2);
+        assertThat(result.get(0)).isEqualTo(new PublicDocumentResponse(
+                firstId, "Quy chế đào tạo", "Bản chính thức", "quy_che.pdf", "application/pdf", 2048L, updated));
+        assertThat(result.get(1)).isEqualTo(new PublicDocumentResponse(
+                secondId, "Biểu mẫu đăng ký", null, "bieu_mau.docx",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document", 1024L, created));
+    }
+
+    private static void setDocumentTimestamp(Document doc, String fieldName, Instant value) throws Exception {
+        Field field = Document.class.getDeclaredField(fieldName);
+        field.setAccessible(true);
+        field.set(doc, value);
     }
 
     private static void setAccountId(Account account, UUID id) throws Exception {
