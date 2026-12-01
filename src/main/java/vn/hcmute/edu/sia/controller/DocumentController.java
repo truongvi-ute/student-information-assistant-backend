@@ -28,6 +28,7 @@ import vn.hcmute.edu.sia.dto.request.CreateDocumentUpdateRequest;
 import vn.hcmute.edu.sia.dto.response.DocumentContentResponse;
 import vn.hcmute.edu.sia.dto.response.DocumentResponse;
 import vn.hcmute.edu.sia.dto.response.DocumentUploadResponse;
+import vn.hcmute.edu.sia.dto.response.PublicDocumentResponse;
 import vn.hcmute.edu.sia.security.AccountPrincipal;
 import vn.hcmute.edu.sia.service.DocumentService;
 
@@ -71,6 +72,11 @@ public class DocumentController {
     ) {
         documentService.deleteDraft(principal.getAccountId(), documentId);
         return ResponseEntity.noContent().build();
+    }
+
+    @GetMapping("/public")
+    public ResponseEntity<List<PublicDocumentResponse>> getPublicDocuments() {
+        return ResponseEntity.ok(documentService.getPublicDownloadableDocuments());
     }
 
     @GetMapping

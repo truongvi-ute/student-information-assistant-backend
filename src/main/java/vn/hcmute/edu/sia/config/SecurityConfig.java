@@ -74,6 +74,7 @@ public class SecurityConfig {
                         ).permitAll()
                         .requestMatchers(
                                 HttpMethod.GET,
+                                "/api/documents/public",
                                 "/api/documents/*/content",
                                 "/api/documents/*/preview",
                                 "/api/documents/*/download"

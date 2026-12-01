@@ -19,6 +19,7 @@ import vn.hcmute.edu.sia.dto.request.CreateDocumentUpdateRequest;
 import vn.hcmute.edu.sia.dto.response.DocumentContentResponse;
 import vn.hcmute.edu.sia.dto.response.DocumentResponse;
 import vn.hcmute.edu.sia.dto.response.DocumentUploadResponse;
+import vn.hcmute.edu.sia.dto.response.PublicDocumentResponse;
 import vn.hcmute.edu.sia.entity.Account;
 import vn.hcmute.edu.sia.entity.Document;
 import vn.hcmute.edu.sia.enums.AccountAccessStatus;
@@ -158,6 +159,14 @@ public class DocumentServiceImpl implements DocumentService {
 
         return documents.stream()
                 .map(DocumentResponse::from)
+                .toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<PublicDocumentResponse> getPublicDownloadableDocuments() {
+        return documentRepository.findPublicDownloadableDocuments().stream()
+                .map(PublicDocumentResponse::from)
                 .toList();
     }
 

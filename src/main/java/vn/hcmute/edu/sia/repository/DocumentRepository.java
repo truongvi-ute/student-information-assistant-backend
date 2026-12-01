@@ -37,4 +37,13 @@ public interface DocumentRepository extends JpaRepository<Document, UUID> {
               AND d.ragStatus = vn.hcmute.edu.sia.enums.RagStatus.READY
             """)
     List<UUID> findRagEligibleDocumentIds();
+
+    @Query("""
+            SELECT d FROM Document d
+            WHERE d.lifecycleStatus = vn.hcmute.edu.sia.enums.DocumentLifecycleStatus.ACTIVE
+              AND d.ragStatus = vn.hcmute.edu.sia.enums.RagStatus.READY
+              AND d.allowDownload = true
+            ORDER BY d.updatedAt DESC, d.createdAt DESC
+            """)
+    List<Document> findPublicDownloadableDocuments();
 }

@@ -9,6 +9,7 @@ import vn.hcmute.edu.sia.dto.request.CreateDocumentUpdateRequest;
 import vn.hcmute.edu.sia.dto.response.DocumentContentResponse;
 import vn.hcmute.edu.sia.dto.response.DocumentResponse;
 import vn.hcmute.edu.sia.dto.response.DocumentUploadResponse;
+import vn.hcmute.edu.sia.dto.response.PublicDocumentResponse;
 
 public interface DocumentService {
 
@@ -19,6 +20,8 @@ public interface DocumentService {
     void deleteDraft(UUID advisorId, UUID documentId);
 
     List<DocumentResponse> getDocuments(UUID requesterId);
+
+    List<PublicDocumentResponse> getPublicDownloadableDocuments();
 
     DocumentContentResponse getDocumentContent(UUID requesterId, UUID documentId);
 
