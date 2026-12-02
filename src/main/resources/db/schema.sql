@@ -168,6 +168,47 @@ CREATE TABLE documents (
 );
 
 
+CREATE TABLE document_folders (
+	folder_id UUID,
+	name VARCHAR(100) NOT NULL,
+	parent_id UUID,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+	CONSTRAINT pk_document_folders PRIMARY KEY (folder_id),
+
+	CONSTRAINT fk_document_folders_parent_id
+		FOREIGN KEY (parent_id)
+		REFERENCES document_folders(folder_id)
+		ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX uq_document_folders_root_name
+	ON document_folders (LOWER(name))
+	WHERE parent_id IS NULL;
+
+CREATE UNIQUE INDEX uq_document_folders_child_name
+	ON document_folders (parent_id, LOWER(name))
+	WHERE parent_id IS NOT NULL;
+
+
+CREATE TABLE document_folder_items (
+	folder_id UUID NOT NULL,
+	document_id UUID NOT NULL,
+
+	CONSTRAINT pk_document_folder_items PRIMARY KEY (folder_id, document_id),
+
+	CONSTRAINT fk_document_folder_items_folder_id
+		FOREIGN KEY (folder_id)
+		REFERENCES document_folders(folder_id)
+		ON DELETE CASCADE,
+
+	CONSTRAINT fk_document_folder_items_document_id
+		FOREIGN KEY (document_id)
+		REFERENCES documents(document_id)
+		ON DELETE CASCADE
+);
+
+
 CREATE TABLE document_rag_requests (
 	document_rag_request_id UUID,
 	document_id UUID,

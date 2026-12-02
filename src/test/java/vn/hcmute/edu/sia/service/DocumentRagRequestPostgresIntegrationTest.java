@@ -13,6 +13,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -20,6 +21,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -28,6 +30,8 @@ import org.springframework.web.server.ResponseStatusException;
 import vn.hcmute.edu.sia.dto.internal.AiServiceIngestRequest;
 import vn.hcmute.edu.sia.dto.internal.AiServiceIngestResponse;
 import vn.hcmute.edu.sia.dto.request.CreateDocumentUpdateRequest;
+import vn.hcmute.edu.sia.dto.request.DocumentFolderChangeRequest;
+import vn.hcmute.edu.sia.dto.response.DocumentFolderChangeResponse;
 import vn.hcmute.edu.sia.dto.response.DocumentRagRequestResponse;
 import vn.hcmute.edu.sia.entity.Account;
 import vn.hcmute.edu.sia.entity.Document;
@@ -66,12 +70,14 @@ class DocumentRagRequestPostgresIntegrationTest {
     }
 
     @Autowired private DataSource dataSource;
+    @Autowired private JdbcTemplate jdbcTemplate;
     @Autowired private TransactionTemplate transactionTemplate;
     @Autowired private AccountRepository accountRepository;
     @Autowired private DocumentRepository documentRepository;
     @Autowired private DocumentRagRequestRepository requestRepository;
     @Autowired private DocumentRagRequestService requestService;
     @Autowired private DocumentService documentService;
+    @Autowired private DocumentFolderService folderService;
     @Autowired private DocumentRagStatusService ragStatusService;
 
     @MockitoBean private DocumentStorageService documentStorageService;
@@ -86,6 +92,7 @@ class DocumentRagRequestPostgresIntegrationTest {
     void setUp() {
         assertIsolatedTestSchema();
 
+        jdbcTemplate.update("DELETE FROM document_folders");
         requestRepository.deleteAll();
         documentRepository.deleteAll();
         accountRepository.deleteAll();
@@ -601,6 +608,110 @@ class DocumentRagRequestPostgresIntegrationTest {
                             + expectedSchema + ", actual=" + currentSchema
             );
         }
+    }
+
+    @Test
+    void concurrentFolderAddsPreserveBothDocumentsAndRemovalLeavesOriginalIntact() throws Exception {
+        Document first = createActiveDocument("First folder document", null, true);
+        Document second = createActiveDocument("Second folder document", null, true);
+        UUID folderId = UUID.randomUUID();
+        folderService.changeFolder(advisor.getId(), new DocumentFolderChangeRequest(
+                DocumentFolderChangeRequest.Action.CREATE, folderId, "Test folder", null));
+        CountDownLatch start = new CountDownLatch(1);
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            List<Future<DocumentFolderChangeResponse>> additions = new ArrayList<>();
+            for (Document document : List.of(first, second)) {
+                additions.add(executor.submit(() -> {
+                    start.await();
+                    return folderService.changeFolder(advisor.getId(), new DocumentFolderChangeRequest(
+                            DocumentFolderChangeRequest.Action.ADD, folderId, null, List.of(document.getId())));
+                }));
+            }
+            start.countDown();
+            for (Future<DocumentFolderChangeResponse> addition : additions) {
+                assertThat(addition.get(10, TimeUnit.SECONDS).changedDocumentIds()).hasSize(1);
+            }
+        }
+
+        assertThat(folderService.getFolders(otherAdvisor.getId())).hasSize(1);
+        assertThat(folderService.getFolders(otherAdvisor.getId()).getFirst().documentIds())
+                .containsExactlyInAnyOrder(first.getId(), second.getId());
+        assertThat(folderService.getFolders(admin.getId())).hasSize(1);
+        assertThat(folderService.getFolders(admin.getId()).getFirst().documentIds())
+                .containsExactlyInAnyOrder(first.getId(), second.getId());
+        assertThat(folderService.getFolders(advisor.getId()).getFirst().documentIds())
+                .containsExactlyInAnyOrder(first.getId(), second.getId());
+
+        // Admin renames the folder created by advisor and advisor sees the update.
+        folderService.changeFolder(admin.getId(), new DocumentFolderChangeRequest(
+                DocumentFolderChangeRequest.Action.RENAME, folderId, "Renamed shared folder", null));
+        assertThat(folderService.getFolders(advisor.getId()).getFirst().name())
+                .isEqualTo("Renamed shared folder");
+
+        // An unsubmitted draft added by advisor stays hidden from otherAdvisor and is preserved when otherAdvisor edits.
+        Document privateDraft = documentRepository.save(new Document(
+                advisor,
+                "Private draft",
+                null,
+                true,
+                "draft.pdf",
+                "documents/" + UUID.randomUUID() + ".pdf",
+                "application/pdf",
+                1024L,
+                "b".repeat(64)
+        ));
+        folderService.changeFolder(advisor.getId(), new DocumentFolderChangeRequest(
+                DocumentFolderChangeRequest.Action.ADD, folderId, null, List.of(privateDraft.getId())));
+
+        assertThat(folderService.getFolders(advisor.getId()).getFirst().documentIds())
+                .containsExactlyInAnyOrder(first.getId(), second.getId(), privateDraft.getId());
+        assertThat(folderService.getFolders(admin.getId()).getFirst().documentIds())
+                .containsExactlyInAnyOrder(first.getId(), second.getId(), privateDraft.getId());
+        assertThat(folderService.getFolders(otherAdvisor.getId()).getFirst().documentIds())
+                .containsExactlyInAnyOrder(first.getId(), second.getId());
+
+        assertThat(folderService.changeFolder(advisor.getId(), new DocumentFolderChangeRequest(
+                DocumentFolderChangeRequest.Action.ADD, folderId, null, List.of(first.getId())))
+                .changedDocumentIds()).isEmpty();
+        folderService.changeFolder(otherAdvisor.getId(), new DocumentFolderChangeRequest(
+                DocumentFolderChangeRequest.Action.REMOVE, folderId, null, List.of(first.getId())));
+        assertThat(folderService.getFolders(otherAdvisor.getId()).getFirst().documentIds())
+                .containsExactly(second.getId());
+        assertThat(folderService.getFolders(advisor.getId()).getFirst().documentIds())
+                .containsExactlyInAnyOrder(second.getId(), privateDraft.getId());
+        assertThat(documentRepository.findById(first.getId())).isPresent();
+
+        // Deleting a draft physically cascades in PostgreSQL to clean up document_folder_items (0 orphan rows).
+        documentService.deleteDraft(advisor.getId(), privateDraft.getId());
+        Integer orphanItemCount = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM document_folder_items WHERE document_id = ?",
+                Integer.class,
+                privateDraft.getId()
+        );
+        assertThat(orphanItemCount).isZero();
+        assertThat(folderService.getFolders(advisor.getId()).getFirst().documentIds())
+                .containsExactly(second.getId());
+
+        // Partial unique index & branch ON DELETE CASCADE across 5 nested levels.
+        UUID childId = UUID.randomUUID();
+        UUID grandChildId = UUID.randomUUID();
+        folderService.changeFolder(advisor.getId(), new DocumentFolderChangeRequest(
+                DocumentFolderChangeRequest.Action.CREATE, childId, folderId, "Học vụ", null));
+        folderService.changeFolder(advisor.getId(), new DocumentFolderChangeRequest(
+                DocumentFolderChangeRequest.Action.CREATE, grandChildId, childId, "Biểu mẫu", null));
+        folderService.changeFolder(advisor.getId(), new DocumentFolderChangeRequest(
+                DocumentFolderChangeRequest.Action.ADD, grandChildId, null, null, List.of(second.getId())));
+
+        assertThatThrownBy(() -> folderService.changeFolder(admin.getId(), new DocumentFolderChangeRequest(
+                DocumentFolderChangeRequest.Action.CREATE, UUID.randomUUID(), folderId, "học vụ", null)))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(ex -> ((ResponseStatusException) ex).getStatusCode())
+                .isEqualTo(HttpStatus.CONFLICT);
+
+        folderService.changeFolder(admin.getId(), new DocumentFolderChangeRequest(
+                DocumentFolderChangeRequest.Action.DELETE, childId, null, null, null));
+        assertThat(folderService.getFolders(advisor.getId())).hasSize(1);
+        assertThat(documentRepository.findById(second.getId())).isPresent();
     }
 
     private Document createActiveDocument(String title, String description, boolean allowDownload) {
