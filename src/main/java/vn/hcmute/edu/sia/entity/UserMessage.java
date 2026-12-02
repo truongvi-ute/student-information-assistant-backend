@@ -1,5 +1,6 @@
 package vn.hcmute.edu.sia.entity;
 
+import java.time.Instant;
 import java.util.UUID;
 import lombok.AccessLevel;
 import lombok.Getter;
@@ -25,6 +26,9 @@ public class UserMessage extends ChatMessage {
     @Field("client_message_id")
     private String clientMessageId;
 
+    @Field("sender_hidden_at")
+    private Instant senderHiddenAt;
+
     public UserMessage(
             String conversationId,
             UUID senderUserId,
@@ -41,14 +45,47 @@ public class UserMessage extends ChatMessage {
             String content,
             String clientMessageId
     ) {
+        this(
+                conversationId,
+                senderUserId,
+                senderRole,
+                content,
+                MAX_CONTENT_LENGTH,
+                "TEXT",
+                clientMessageId
+        );
+    }
+
+    protected UserMessage(
+            String conversationId,
+            UUID senderUserId,
+            AccountRole senderRole,
+            String content,
+            int maxContentLength,
+            String messageType,
+            String clientMessageId
+    ) {
         super(
                 conversationId,
                 resolveSenderType(senderUserId, senderRole),
                 content,
-                MAX_CONTENT_LENGTH
+                maxContentLength,
+                messageType
         );
         this.senderUserId = senderUserId.toString();
         this.clientMessageId = normalizeClientMessageId(clientMessageId);
+    }
+
+    public boolean isOwnedBy(UUID userId) {
+        return userId != null && userId.toString().equals(this.senderUserId);
+    }
+
+    public boolean isHiddenForSender() {
+        return this.senderHiddenAt != null;
+    }
+
+    public boolean isRecalled() {
+        return isDeleted();
     }
 
     public static String normalizeClientMessageId(String clientMessageId) {

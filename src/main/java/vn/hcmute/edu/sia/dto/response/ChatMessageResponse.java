@@ -9,5 +9,18 @@ public record ChatMessageResponse(
         String senderId,
         String recipientId,
         String message,
+        String messageType,
         Instant createdAt
-) {}
+) {
+    public ChatMessageResponse(
+            String messageId,
+            String conversationId,
+            String clientMessageId,
+            String senderId,
+            String recipientId,
+            String message,
+            Instant createdAt
+    ) {
+        this(messageId, conversationId, clientMessageId, senderId, recipientId, message, "TEXT", createdAt);
+    }
+}

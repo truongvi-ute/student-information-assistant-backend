@@ -1,10 +1,12 @@
 package vn.hcmute.edu.sia.service;
 
 import java.time.Instant;
+import java.util.Date;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.bson.Document;
+import com.mongodb.client.result.UpdateResult;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -14,8 +16,6 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DuplicateKeyException;
-import org.springframework.data.domain.Pageable;
-import org.springframework.data.domain.SliceImpl;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.aggregation.Aggregation;
@@ -29,6 +29,7 @@ import vn.hcmute.edu.sia.dto.request.MarkChatReadRequest;
 import vn.hcmute.edu.sia.dto.request.SendChatMessageRequest;
 import vn.hcmute.edu.sia.dto.response.ChatConversationResponse;
 import vn.hcmute.edu.sia.dto.response.ChatHistoryResponse;
+import vn.hcmute.edu.sia.dto.response.ChatMessageChangeEvent;
 import vn.hcmute.edu.sia.dto.response.ChatMessageEvent;
 import vn.hcmute.edu.sia.dto.response.ChatReadReceiptEvent;
 import vn.hcmute.edu.sia.dto.response.MarkChatReadResponse;
@@ -39,6 +40,7 @@ import vn.hcmute.edu.sia.entity.ChatMessage;
 import vn.hcmute.edu.sia.entity.Department;
 import vn.hcmute.edu.sia.entity.DirectConversation;
 import vn.hcmute.edu.sia.entity.UserMessage;
+import vn.hcmute.edu.sia.enums.AccountAccessStatus;
 import vn.hcmute.edu.sia.enums.AccountRole;
 import vn.hcmute.edu.sia.enums.MessageSenderType;
 import vn.hcmute.edu.sia.repository.AccountRepository;
@@ -184,9 +186,16 @@ class ChatServiceImplTest {
         when(advisorProfileRepository.findAllWithAccountAndDepartmentByAccountIdIn(any(), eq(AccountRole.ADVISOR)))
                 .thenReturn(List.of(profile));
 
-        UserMessage latestMsg = new UserMessage(conv.getId(), advisorId, AccountRole.ADVISOR, "Em xem quy chế nhé");
-        when(messageRepository.findFirstByConversationIdOrderByCreatedAtDesc(conv.getId()))
-                .thenReturn(Optional.of(latestMsg));
+        Instant latestAt = Instant.parse("2026-12-01T08:00:00Z");
+        AggregationResults<Document> previewAgg = new AggregationResults<>(
+                List.of(new Document("_id", conv.getId())
+                        .append("content", "Em xem quy chế nhé")
+                        .append("createdAt", Date.from(latestAt))),
+                new Document()
+        );
+        when(mongoTemplate.aggregate(any(Aggregation.class), eq("messages"), eq(Document.class)))
+                .thenReturn(new AggregationResults<>(List.of(), new Document()))
+                .thenReturn(previewAgg);
 
         List<ChatConversationResponse> responses = chatService.getConversations(studentId);
 
@@ -195,10 +204,11 @@ class ChatServiceImplTest {
         assertThat(responses.getFirst().partnerName()).isEqualTo("TS. Nguyễn Văn A");
         assertThat(responses.getFirst().partnerDepartment()).isEqualTo("Khoa CNTT");
         assertThat(responses.getFirst().lastMessage()).isEqualTo("Em xem quy chế nhé");
+        assertThat(responses.getFirst().lastMessageAt()).isEqualTo(latestAt);
     }
 
     @Test
-    @DisplayName("Lấy lịch sử Direct Chat đảo ngược về thứ tự thời gian tăng dần")
+    @DisplayName("Lấy lịch sử Direct Chat lọc trước phân trang và đảo ngược về thứ tự thời gian tăng dần")
     void getHistory_StudentAndAdvisor_ReturnsChronologicalOrder() {
         when(accountRepository.findById(studentId)).thenReturn(Optional.of(student));
         when(accountRepository.findById(advisorId)).thenReturn(Optional.of(advisor));
@@ -214,8 +224,8 @@ class ChatServiceImplTest {
         UserMessage newerMsg = new UserMessage(conv.getId(), advisorId, AccountRole.ADVISOR, "Tin nhắn 2");
         List<ChatMessage> sliceContentDesc = List.of(newerMsg, olderMsg);
 
-        when(messageRepository.findByConversationIdOrderByCreatedAtDescIdDesc(eq(conv.getId()), any(Pageable.class)))
-                .thenReturn(new SliceImpl<>(sliceContentDesc, Pageable.ofSize(30), false));
+        when(mongoTemplate.find(any(Query.class), eq(ChatMessage.class)))
+                .thenReturn(sliceContentDesc);
 
         ChatHistoryResponse history = chatService.getHistory(studentId, advisorId, 0, 30);
 
@@ -224,6 +234,7 @@ class ChatServiceImplTest {
         assertThat(history.messages()).hasSize(2);
         assertThat(history.messages().get(0).conversationId()).isEqualTo(conv.getId());
         assertThat(history.messages().get(0).message()).isEqualTo("Tin nhắn 1");
+        assertThat(history.messages().get(0).messageType()).isEqualTo("TEXT");
         assertThat(history.messages().get(0).senderId()).isEqualTo(studentId.toString());
         assertThat(history.messages().get(0).recipientId()).isEqualTo(advisorId.toString());
         assertThat(history.messages().get(1).message()).isEqualTo("Tin nhắn 2");
@@ -456,5 +467,111 @@ class ChatServiceImplTest {
         assertThat(responses).hasSize(1);
         assertThat(responses.getFirst().unreadCount()).isEqualTo(3L);
         assertThat(responses.getFirst().partnerLastReadAt()).isEqualTo(partnerReadAt);
+    }
+
+    @Test
+    @DisplayName("Xóa phía tôi cập nhật sender_hidden_at và chỉ phát MESSAGE_HIDDEN tới người gửi")
+    void hideMessageForMe_Owner_UpdatesAndEmitsOnlyToActor() {
+        when(accountRepository.findById(studentId)).thenReturn(Optional.of(student));
+        when(student.getRole()).thenReturn(AccountRole.STUDENT);
+        when(student.getAccessStatus()).thenReturn(AccountAccessStatus.ACTIVE);
+        when(student.getEmail()).thenReturn("student@hcmute.edu.vn");
+
+        DirectConversation conv = new DirectConversation(studentId, advisorId);
+        UserMessage msg = new UserMessage(conv.getId(), studentId, AccountRole.STUDENT, "Tin cần ẩn");
+
+        when(messageRepository.findById(msg.getId())).thenReturn(Optional.of(msg));
+        when(conversationRepository.findById(conv.getId())).thenReturn(Optional.of(conv));
+        when(mongoTemplate.updateFirst(any(Query.class), any(Update.class), eq(UserMessage.class)))
+                .thenReturn(UpdateResult.acknowledged(1L, 1L, null));
+
+        chatService.hideMessageForMe(studentId, msg.getId());
+
+        ArgumentCaptor<ChatMessageChangeEvent> eventCaptor = ArgumentCaptor.forClass(ChatMessageChangeEvent.class);
+        verify(messagingTemplate).convertAndSendToUser(
+                eq("student@hcmute.edu.vn"),
+                eq("/queue/message-changes"),
+                eventCaptor.capture()
+        );
+        verify(messagingTemplate, never()).convertAndSendToUser(eq("advisor@hcmute.edu.vn"), anyString(), any());
+
+        ChatMessageChangeEvent event = eventCaptor.getValue();
+        assertThat(event.eventType()).isEqualTo("MESSAGE_HIDDEN");
+        assertThat(event.messageId()).isEqualTo(msg.getId());
+        assertThat(event.conversationId()).isEqualTo(conv.getId());
+        assertThat(event.actorId()).isEqualTo(studentId.toString());
+        assertThat(event.partnerId()).isEqualTo(advisorId.toString());
+    }
+
+    @Test
+    @DisplayName("Xóa phía tôi bị từ chối 403 nếu không phải tác giả hoặc 404 nếu người ngoài")
+    void hideMessageForMe_WrongActor_ThrowsForbiddenOrNotFound() {
+        when(accountRepository.findById(advisorId)).thenReturn(Optional.of(advisor));
+        when(advisor.getRole()).thenReturn(AccountRole.ADVISOR);
+        when(advisor.getAccessStatus()).thenReturn(AccountAccessStatus.ACTIVE);
+
+        DirectConversation conv = new DirectConversation(studentId, advisorId);
+        UserMessage studentMsg = new UserMessage(conv.getId(), studentId, AccountRole.STUDENT, "Tin của SV");
+        when(messageRepository.findById(studentMsg.getId())).thenReturn(Optional.of(studentMsg));
+        when(conversationRepository.findById(conv.getId())).thenReturn(Optional.of(conv));
+
+        assertThatThrownBy(() -> chatService.hideMessageForMe(advisorId, studentMsg.getId()))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("You can only delete messages you sent");
+
+        UUID outsiderId = UUID.randomUUID();
+        Account outsider = mock(Account.class);
+        when(accountRepository.findById(outsiderId)).thenReturn(Optional.of(outsider));
+        when(outsider.getRole()).thenReturn(AccountRole.STUDENT);
+        when(outsider.getAccessStatus()).thenReturn(AccountAccessStatus.ACTIVE);
+
+        assertThatThrownBy(() -> chatService.hideMessageForMe(outsiderId, studentMsg.getId()))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("Message not found");
+    }
+
+    @Test
+    @DisplayName("Xóa phía tôi lặp lại (idempotent) không cập nhật và không phát thêm sự kiện")
+    void hideMessageForMe_AlreadyHidden_IdempotentNoEvent() {
+        when(accountRepository.findById(studentId)).thenReturn(Optional.of(student));
+        when(student.getRole()).thenReturn(AccountRole.STUDENT);
+        when(student.getAccessStatus()).thenReturn(AccountAccessStatus.ACTIVE);
+
+        DirectConversation conv = new DirectConversation(studentId, advisorId);
+        UserMessage msg = new UserMessage(conv.getId(), studentId, AccountRole.STUDENT, "Tin đã ẩn");
+        ReflectionTestUtils.setField(msg, "senderHiddenAt", Instant.now());
+
+        when(messageRepository.findById(msg.getId())).thenReturn(Optional.of(msg));
+        when(conversationRepository.findById(conv.getId())).thenReturn(Optional.of(conv));
+
+        chatService.hideMessageForMe(studentId, msg.getId());
+
+        verify(mongoTemplate, never()).updateFirst(any(Query.class), any(Update.class), eq(UserMessage.class));
+        verifyNoInteractions(messagingTemplate);
+    }
+
+    @Test
+    @DisplayName("Retry gửi lại tin đã ẩn phía tôi không phát lại CHAT về người gửi")
+    void sendPrivateMessage_RetryAlreadyHiddenBySender_DoesNotResendToSender() {
+        when(accountRepository.findById(studentId)).thenReturn(Optional.of(student));
+        when(accountRepository.findById(advisorId)).thenReturn(Optional.of(advisor));
+        when(student.getId()).thenReturn(studentId);
+        when(student.getRole()).thenReturn(AccountRole.STUDENT);
+        when(advisor.getId()).thenReturn(advisorId);
+        when(advisor.getRole()).thenReturn(AccountRole.ADVISOR);
+
+        DirectConversation conv = new DirectConversation(studentId, advisorId);
+        ReflectionTestUtils.setField(conv, "lastMessageAt", Instant.now());
+        when(conversationRepository.findByStudentIdAndAdvisorIdAndConversationType(
+                studentId.toString(), advisorId.toString(), "ADVISOR"
+        )).thenReturn(Optional.of(conv));
+
+        UserMessage hiddenExisting = new UserMessage(conv.getId(), studentId, AccountRole.STUDENT, "Tin đã ẩn", "retry-hidden-1");
+        ReflectionTestUtils.setField(hiddenExisting, "senderHiddenAt", Instant.now());
+        when(mongoTemplate.findOne(any(Query.class), eq(UserMessage.class))).thenReturn(hiddenExisting);
+
+        chatService.sendPrivateMessage(studentId, new SendChatMessageRequest(advisorId, "Tin đã ẩn", "retry-hidden-1"));
+
+        verify(messagingTemplate, never()).convertAndSendToUser(eq("student@hcmute.edu.vn"), anyString(), any());
     }
 }

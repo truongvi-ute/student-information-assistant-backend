@@ -10,6 +10,7 @@ public record ChatMessageEvent(
         String recipientId,
         String message,
         String type,
+        String messageType,
         Instant createdAt
 ) {
     public static ChatMessageEvent chat(
@@ -21,6 +22,29 @@ public record ChatMessageEvent(
             String message,
             Instant createdAt
     ) {
+        return chat(
+                messageId,
+                conversationId,
+                clientMessageId,
+                senderId,
+                recipientId,
+                message,
+                "TEXT",
+                createdAt
+        );
+    }
+
+    public static ChatMessageEvent chat(
+            String messageId,
+            String conversationId,
+            String clientMessageId,
+            String senderId,
+            String recipientId,
+            String message,
+            String messageType,
+            Instant createdAt
+    ) {
+        String resolvedMessageType = (messageType == null || messageType.isBlank()) ? "TEXT" : messageType;
         return new ChatMessageEvent(
                 messageId,
                 conversationId,
@@ -29,6 +53,7 @@ public record ChatMessageEvent(
                 recipientId,
                 message,
                 "CHAT",
+                resolvedMessageType,
                 createdAt
         );
     }

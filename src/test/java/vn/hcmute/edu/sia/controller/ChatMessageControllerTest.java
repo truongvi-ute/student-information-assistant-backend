@@ -1,0 +1,60 @@
+package vn.hcmute.edu.sia.controller;
+
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
+import vn.hcmute.edu.sia.entity.Account;
+import vn.hcmute.edu.sia.enums.AccountRole;
+import vn.hcmute.edu.sia.security.AccountPrincipal;
+import vn.hcmute.edu.sia.service.ChatService;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+@ExtendWith(MockitoExtension.class)
+class ChatMessageControllerTest {
+
+    @Mock private ChatService chatService;
+    @InjectMocks private ChatMessageController controller;
+
+    private UUID accountId;
+    private AccountPrincipal principal;
+
+    @BeforeEach
+    void setUp() {
+        accountId = UUID.randomUUID();
+        Account account = mock(Account.class);
+        when(account.getId()).thenReturn(accountId);
+        when(account.getEmail()).thenReturn("student@hcmute.edu.vn");
+        when(account.getPasswordHash()).thenReturn("hash");
+        when(account.getRole()).thenReturn(AccountRole.STUDENT);
+        when(account.isPasswordChangeRequired()).thenReturn(false);
+        principal = new AccountPrincipal(account);
+    }
+
+    @Test
+    @DisplayName("DELETE /api/chat/messages/{id}/for-me gọi hideMessageForMe khi đã xác thực")
+    void hideMessageForMe_Authenticated_DelegatesToService() {
+        controller.hideMessageForMe(principal, "msg-1");
+        verify(chatService).hideMessageForMe(accountId, "msg-1");
+    }
+
+    @Test
+    @DisplayName("DELETE /api/chat/messages/{id}/for-me từ chối 401 khi thiếu principal")
+    void hideMessageForMe_Unauthenticated_ThrowsUnauthorized() {
+        assertThatThrownBy(() -> controller.hideMessageForMe(null, "msg-1"))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(ex -> ((ResponseStatusException) ex).getStatusCode())
+                .isEqualTo(HttpStatus.UNAUTHORIZED);
+    }
+}

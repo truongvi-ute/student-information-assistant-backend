@@ -21,5 +21,7 @@ public interface ChatService {
 
     MarkChatReadResponse markConversationAsRead(UUID currentUserId, MarkChatReadRequest request);
 
+    void hideMessageForMe(UUID actorId, String messageId);
+
     List<DepartmentResponse> getDepartments();
 }

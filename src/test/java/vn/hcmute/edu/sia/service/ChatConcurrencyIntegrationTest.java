@@ -187,8 +187,12 @@ class ChatConcurrencyIntegrationTest {
 
         DirectConversation reloaded = mongoTemplate.findById(conv.getId(), DirectConversation.class);
         assertThat(reloaded).isNotNull();
-        assertThat(reloaded.getLastMessage()).isEqualTo("Tin bị rớt cập nhật");
+        assertThat(reloaded.getLastMessage()).isNull();
         assertThat(reloaded.getLastMessageAt()).isEqualTo(failedEarlierAt);
+
+        List<ChatConversationResponse> studentConvs = chatService.getConversations(studentId);
+        assertThat(studentConvs).hasSize(1);
+        assertThat(studentConvs.getFirst().lastMessage()).isEqualTo("Tin bị rớt cập nhật");
 
         long msgCount = mongoTemplate.count(new Query(Criteria.where("conversation_id").is(conv.getId())), UserMessage.class);
         assertThat(msgCount).isEqualTo(1L);
@@ -334,6 +338,42 @@ class ChatConcurrencyIntegrationTest {
 
         assertThat(r1.unreadCount()).isEqualTo(2L);
         assertThat(r2.unreadCount()).isEqualTo(0L);
+    }
+
+    @Test
+    @DisplayName("MongoDB thật: xóa phía tôi ẩn đúng tin cuối & ranh giới trang phía người gửi, giữ nguyên phía người nhận")
+    void hideMessageForMe_RealMongo_PerViewerPreviewAndPagination() {
+        DirectConversation conv = conversationRepository.insert(new DirectConversation(studentId, advisorId1));
+        Instant t1 = Instant.parse("2026-12-01T08:00:00Z");
+        Instant t2 = Instant.parse("2026-12-01T08:01:00Z");
+        Instant t3 = Instant.parse("2026-12-01T08:02:00Z");
+
+        UserMessage m1 = msgAt(conv.getId(), studentId, AccountRole.STUDENT, "Tin 1 của SV", t1);
+        UserMessage m2 = msgAt(conv.getId(), advisorId1, AccountRole.ADVISOR, "Tin 2 của TVV", t2);
+        UserMessage m3 = msgAt(conv.getId(), studentId, AccountRole.STUDENT, "Tin cuối 3 của SV", t3);
+        messageRepository.saveAll(List.of(m1, m2, m3));
+
+        chatService.hideMessageForMe(studentId, m3.getId());
+
+        var studentHistory = chatService.getHistory(studentId, advisorId1, 0, 2);
+        assertThat(studentHistory.messages()).extracting(m -> m.message())
+                .containsExactly("Tin 1 của SV", "Tin 2 của TVV");
+        assertThat(studentHistory.hasNext()).isFalse();
+
+        var studentConvs = chatService.getConversations(studentId);
+        assertThat(studentConvs).hasSize(1);
+        assertThat(studentConvs.getFirst().lastMessage()).isEqualTo("Tin 2 của TVV");
+        assertThat(studentConvs.getFirst().lastMessageAt()).isEqualTo(t2);
+
+        var advisorHistory = chatService.getHistory(advisorId1, studentId, 0, 2);
+        assertThat(advisorHistory.messages()).extracting(m -> m.message())
+                .containsExactly("Tin 2 của TVV", "Tin cuối 3 của SV");
+        assertThat(advisorHistory.hasNext()).isTrue();
+
+        var advisorConvs = chatService.getConversations(advisorId1);
+        assertThat(advisorConvs).hasSize(1);
+        assertThat(advisorConvs.getFirst().lastMessage()).isEqualTo("Tin cuối 3 của SV");
+        assertThat(advisorConvs.getFirst().unreadCount()).isEqualTo(2L);
     }
 
     private void ensureEntityIndexes() {

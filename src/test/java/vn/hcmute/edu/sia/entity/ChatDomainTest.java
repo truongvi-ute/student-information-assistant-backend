@@ -78,6 +78,11 @@ class ChatDomainTest {
         assertThat(studentMsg.getSenderUserId()).isEqualTo(studentId.toString());
         assertThat(studentMsg.getSenderType()).isEqualTo(MessageSenderType.STUDENT);
         assertThat(studentMsg.getContent()).isEqualTo("Em chào thầy ạ");
+        assertThat(studentMsg.getMessageType()).isEqualTo("TEXT");
+        assertThat(studentMsg.isOwnedBy(studentId)).isTrue();
+        assertThat(studentMsg.isOwnedBy(advisorId)).isFalse();
+        assertThat(studentMsg.isHiddenForSender()).isFalse();
+        assertThat(studentMsg.isRecalled()).isFalse();
         assertThat(advisorMsg.getSenderType()).isEqualTo(MessageSenderType.ADVISOR);
     }
 
