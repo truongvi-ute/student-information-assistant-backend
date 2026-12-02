@@ -23,5 +23,7 @@ public interface ChatService {
 
     void hideMessageForMe(UUID actorId, String messageId);
 
+    void recallMessage(UUID actorId, String messageId);
+
     List<DepartmentResponse> getDepartments();
 }

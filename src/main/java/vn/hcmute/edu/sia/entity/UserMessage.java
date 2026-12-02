@@ -1,5 +1,6 @@
 package vn.hcmute.edu.sia.entity;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
 import lombok.AccessLevel;
@@ -19,6 +20,7 @@ public class UserMessage extends ChatMessage {
 
     public static final int MAX_CONTENT_LENGTH = 2000;
     public static final int MAX_CLIENT_MESSAGE_ID_LENGTH = 128;
+    public static final Duration RECALL_WINDOW = Duration.ofSeconds(120);
 
     @Field("sender_user_id")
     private String senderUserId;
@@ -86,6 +88,13 @@ public class UserMessage extends ChatMessage {
 
     public boolean isRecalled() {
         return isDeleted();
+    }
+
+    public boolean isWithinRecallWindow(Instant now) {
+        if (now == null || getCreatedAt() == null) {
+            return false;
+        }
+        return !now.isAfter(getCreatedAt().plus(RECALL_WINDOW));
     }
 
     public static String normalizeClientMessageId(String clientMessageId) {

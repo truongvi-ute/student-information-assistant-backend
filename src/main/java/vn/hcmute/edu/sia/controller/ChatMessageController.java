@@ -5,6 +5,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
@@ -25,9 +26,22 @@ public class ChatMessageController {
             @AuthenticationPrincipal AccountPrincipal currentUser,
             @PathVariable String messageId
     ) {
+        chatService.hideMessageForMe(requireAuthenticatedAccountId(currentUser), messageId);
+    }
+
+    @PostMapping("/messages/{messageId}/recall")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void recallMessage(
+            @AuthenticationPrincipal AccountPrincipal currentUser,
+            @PathVariable String messageId
+    ) {
+        chatService.recallMessage(requireAuthenticatedAccountId(currentUser), messageId);
+    }
+
+    private static java.util.UUID requireAuthenticatedAccountId(AccountPrincipal currentUser) {
         if (currentUser == null || currentUser.getAccountId() == null) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "User not authenticated");
         }
-        chatService.hideMessageForMe(currentUser.getAccountId(), messageId);
+        return currentUser.getAccountId();
     }
 }

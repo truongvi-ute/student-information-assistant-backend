@@ -57,4 +57,20 @@ class ChatMessageControllerTest {
                 .extracting(ex -> ((ResponseStatusException) ex).getStatusCode())
                 .isEqualTo(HttpStatus.UNAUTHORIZED);
     }
+
+    @Test
+    @DisplayName("POST /api/chat/messages/{id}/recall gọi recallMessage khi đã xác thực")
+    void recallMessage_Authenticated_DelegatesToService() {
+        controller.recallMessage(principal, "msg-2");
+        verify(chatService).recallMessage(accountId, "msg-2");
+    }
+
+    @Test
+    @DisplayName("POST /api/chat/messages/{id}/recall từ chối 401 khi thiếu principal")
+    void recallMessage_Unauthenticated_ThrowsUnauthorized() {
+        assertThatThrownBy(() -> controller.recallMessage(null, "msg-2"))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(ex -> ((ResponseStatusException) ex).getStatusCode())
+                .isEqualTo(HttpStatus.UNAUTHORIZED);
+    }
 }

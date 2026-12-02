@@ -1,9 +1,11 @@
 package vn.hcmute.edu.sia.entity;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 import vn.hcmute.edu.sia.enums.AccountRole;
 import vn.hcmute.edu.sia.enums.MessageSenderType;
 
@@ -157,5 +159,19 @@ class ChatDomainTest {
         assertThatThrownBy(() -> new Citation(null, "doc.pdf", 0, "c0", "snippet", 0.8))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Page number must be positive");
+    }
+
+    @Test
+    @DisplayName("isWithinRecallWindow cho phép thu hồi đến đúng 120.000 giây và từ chối sau đó")
+    void isWithinRecallWindow_Boundaries_ValidatedCorrectly() {
+        DirectConversation conv = new DirectConversation(UUID.randomUUID(), UUID.randomUUID());
+        UserMessage msg = new UserMessage(conv.getId(), UUID.randomUUID(), AccountRole.STUDENT, "Hello");
+        Instant createdAt = Instant.parse("2026-12-03T10:00:00.000Z");
+        ReflectionTestUtils.setField(msg, "createdAt", createdAt);
+
+        assertThat(msg.isWithinRecallWindow(createdAt.plusSeconds(119).plusMillis(999))).isTrue();
+        assertThat(msg.isWithinRecallWindow(createdAt.plusSeconds(120))).isTrue();
+        assertThat(msg.isWithinRecallWindow(createdAt.plusSeconds(120).plusMillis(1))).isFalse();
+        assertThat(msg.isWithinRecallWindow(null)).isFalse();
     }
 }

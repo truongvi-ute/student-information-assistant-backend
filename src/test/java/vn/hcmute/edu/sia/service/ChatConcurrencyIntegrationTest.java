@@ -39,6 +39,7 @@ import vn.hcmute.edu.sia.entity.DirectConversation;
 import vn.hcmute.edu.sia.entity.UserMessage;
 import vn.hcmute.edu.sia.enums.AccountAccessStatus;
 import vn.hcmute.edu.sia.enums.AccountRole;
+import vn.hcmute.edu.sia.exception.RecallWindowExpiredException;
 import vn.hcmute.edu.sia.repository.AccountRepository;
 import vn.hcmute.edu.sia.repository.AdvisorProfileRepository;
 import vn.hcmute.edu.sia.repository.ChatConversationRepository;
@@ -47,6 +48,7 @@ import vn.hcmute.edu.sia.repository.DepartmentRepository;
 import vn.hcmute.edu.sia.service.implement.ChatServiceImpl;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
@@ -374,6 +376,46 @@ class ChatConcurrencyIntegrationTest {
         assertThat(advisorConvs).hasSize(1);
         assertThat(advisorConvs.getFirst().lastMessage()).isEqualTo("Tin cuối 3 của SV");
         assertThat(advisorConvs.getFirst().unreadCount()).isEqualTo(2L);
+    }
+
+    @Test
+    @DisplayName("MongoDB thật: thu hồi trong 120s xóa cả hai phía, giảm unreadCount, chặn quá hạn và retry không hồi sinh")
+    void recallMessage_RealMongo_WithinWindowOverdueAndRetry() {
+        DirectConversation conv = conversationRepository.insert(new DirectConversation(studentId, advisorId1));
+        Instant now = Instant.now();
+        final UserMessage oldMsg = new UserMessage(conv.getId(), studentId, AccountRole.STUDENT, "Tin cũ hợp lệ", "old-cid");
+        ReflectionTestUtils.setField(oldMsg, "createdAt", now.minusSeconds(300));
+        ReflectionTestUtils.setField(oldMsg, "updatedAt", now.minusSeconds(300));
+
+        UserMessage recentMsg = new UserMessage(conv.getId(), studentId, AccountRole.STUDENT, "Tin vừa gửi", "recent-cid");
+        ReflectionTestUtils.setField(recentMsg, "createdAt", now.minusSeconds(20));
+        ReflectionTestUtils.setField(recentMsg, "updatedAt", now.minusSeconds(20));
+        messageRepository.saveAll(List.of(oldMsg, recentMsg));
+
+        assertThatThrownBy(() -> chatService.recallMessage(studentId, oldMsg.getId()))
+                .isInstanceOf(RecallWindowExpiredException.class);
+
+        chatService.recallMessage(studentId, recentMsg.getId());
+
+        var studentHistory = chatService.getHistory(studentId, advisorId1, 0, 10);
+        assertThat(studentHistory.messages()).extracting(m -> m.message()).containsExactly("Tin cũ hợp lệ");
+
+        var advisorHistory = chatService.getHistory(advisorId1, studentId, 0, 10);
+        assertThat(advisorHistory.messages()).extracting(m -> m.message()).containsExactly("Tin cũ hợp lệ");
+
+        var advisorConvs = chatService.getConversations(advisorId1);
+        assertThat(advisorConvs).hasSize(1);
+        assertThat(advisorConvs.getFirst().lastMessage()).isEqualTo("Tin cũ hợp lệ");
+        assertThat(advisorConvs.getFirst().unreadCount()).isEqualTo(1L);
+
+        messagingTemplate.sent.clear();
+        chatService.sendPrivateMessage(studentId, new SendChatMessageRequest(advisorId1, "Tin vừa gửi", "recent-cid"));
+        assertThat(messagingTemplate.sent)
+                .anySatisfy(frame -> {
+                    assertThat(frame.user()).isEqualTo("student@hcmute.edu.vn");
+                    assertThat(frame.destination()).isEqualTo("/queue/message-changes");
+                })
+                .noneMatch(frame -> "/queue/messages".equals(frame.destination()));
     }
 
     private void ensureEntityIndexes() {

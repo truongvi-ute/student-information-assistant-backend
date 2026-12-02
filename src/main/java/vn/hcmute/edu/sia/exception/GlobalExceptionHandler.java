@@ -122,6 +122,30 @@ public class GlobalExceptionHandler {
                         .status(HttpStatus.TOO_MANY_REQUESTS)
                         .body(response);
         }
+
+        @ExceptionHandler(RecallWindowExpiredException.class)
+        public ResponseEntity<CodedErrorResponse> handleRecallWindowExpired(RecallWindowExpiredException exception) {
+                CodedErrorResponse response = new CodedErrorResponse(
+                        HttpStatus.BAD_REQUEST.value(),
+                        HttpStatus.BAD_REQUEST.getReasonPhrase(),
+                        exception.getCode(),
+                        exception.getMessage(),
+                        OffsetDateTime.now()
+                );
+
+                return ResponseEntity
+                        .status(HttpStatus.BAD_REQUEST)
+                        .body(response);
+        }
+
+        public record CodedErrorResponse(
+                int status,
+                String error,
+                String code,
+                String message,
+                OffsetDateTime timestamp
+        ) {}
+
         private ResponseEntity<ApiErrorResponse> buildErrorResponse(HttpStatus status, String message) {
                 ApiErrorResponse response = new ApiErrorResponse(
                         status.value(),

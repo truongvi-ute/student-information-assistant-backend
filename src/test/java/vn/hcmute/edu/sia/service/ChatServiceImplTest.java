@@ -1,6 +1,8 @@
 package vn.hcmute.edu.sia.service;
 
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.Date;
 import java.util.List;
 import java.util.Optional;
@@ -43,6 +45,7 @@ import vn.hcmute.edu.sia.entity.UserMessage;
 import vn.hcmute.edu.sia.enums.AccountAccessStatus;
 import vn.hcmute.edu.sia.enums.AccountRole;
 import vn.hcmute.edu.sia.enums.MessageSenderType;
+import vn.hcmute.edu.sia.exception.RecallWindowExpiredException;
 import vn.hcmute.edu.sia.repository.AccountRepository;
 import vn.hcmute.edu.sia.repository.AdvisorProfileRepository;
 import vn.hcmute.edu.sia.repository.ChatConversationRepository;
@@ -573,5 +576,182 @@ class ChatServiceImplTest {
         chatService.sendPrivateMessage(studentId, new SendChatMessageRequest(advisorId, "Tin đã ẩn", "retry-hidden-1"));
 
         verify(messagingTemplate, never()).convertAndSendToUser(eq("student@hcmute.edu.vn"), anyString(), any());
+    }
+
+    @Test
+    @DisplayName("Thu hồi trong 120.000 giây xóa nội dung/ngữ cảnh và phát MESSAGE_RECALLED cho cả hai phía")
+    void recallMessage_AtExact120Seconds_UpdatesMessageAndNotifiesBothParties() {
+        Instant createdAt = Instant.parse("2026-12-03T10:00:00.000Z");
+        Instant now = createdAt.plusSeconds(120);
+        ChatServiceImpl fixedService = chatServiceAt(now);
+
+        when(accountRepository.findById(studentId)).thenReturn(Optional.of(student));
+        when(accountRepository.findById(advisorId)).thenReturn(Optional.of(advisor));
+        when(student.getRole()).thenReturn(AccountRole.STUDENT);
+        when(student.getAccessStatus()).thenReturn(AccountAccessStatus.ACTIVE);
+        when(student.getEmail()).thenReturn("student@hcmute.edu.vn");
+        when(advisor.getEmail()).thenReturn("advisor@hcmute.edu.vn");
+
+        DirectConversation conv = new DirectConversation(studentId, advisorId);
+        UserMessage msg = new UserMessage(conv.getId(), studentId, AccountRole.STUDENT, "Tin cần thu hồi");
+        ReflectionTestUtils.setField(msg, "createdAt", createdAt);
+
+        when(messageRepository.findById(msg.getId())).thenReturn(Optional.of(msg));
+        when(conversationRepository.findById(conv.getId())).thenReturn(Optional.of(conv));
+        when(mongoTemplate.updateFirst(any(Query.class), any(Update.class), eq(UserMessage.class)))
+                .thenReturn(UpdateResult.acknowledged(1L, 1L, null));
+
+        fixedService.recallMessage(studentId, msg.getId());
+
+        ArgumentCaptor<Update> updateCaptor = ArgumentCaptor.forClass(Update.class);
+        verify(mongoTemplate).updateFirst(any(Query.class), updateCaptor.capture(), eq(UserMessage.class));
+        Document updateDoc = updateCaptor.getValue().getUpdateObject();
+        assertThat(updateDoc.get("$set", Document.class).getString("content")).isEmpty();
+        assertThat(updateDoc.get("$unset", Document.class)).containsKey("forwarded_context");
+
+        ArgumentCaptor<ChatMessageChangeEvent> eventCaptor = ArgumentCaptor.forClass(ChatMessageChangeEvent.class);
+        verify(messagingTemplate).convertAndSendToUser(
+                eq("student@hcmute.edu.vn"),
+                eq("/queue/message-changes"),
+                eventCaptor.capture()
+        );
+        verify(messagingTemplate).convertAndSendToUser(
+                eq("advisor@hcmute.edu.vn"),
+                eq("/queue/message-changes"),
+                eq(eventCaptor.getValue())
+        );
+        assertThat(eventCaptor.getValue().eventType()).isEqualTo("MESSAGE_RECALLED");
+        assertThat(eventCaptor.getValue().messageId()).isEqualTo(msg.getId());
+    }
+
+    @Test
+    @DisplayName("Thu hồi quá 120 giây (120.001 giây) ném RecallWindowExpiredException với code RECALL_WINDOW_EXPIRED")
+    void recallMessage_After120Seconds_ThrowsRecallWindowExpired() {
+        Instant createdAt = Instant.parse("2026-12-03T10:00:00.000Z");
+        ChatServiceImpl fixedService = chatServiceAt(createdAt.plusSeconds(120).plusMillis(1));
+
+        when(accountRepository.findById(studentId)).thenReturn(Optional.of(student));
+        when(student.getRole()).thenReturn(AccountRole.STUDENT);
+        when(student.getAccessStatus()).thenReturn(AccountAccessStatus.ACTIVE);
+
+        DirectConversation conv = new DirectConversation(studentId, advisorId);
+        UserMessage msg = new UserMessage(conv.getId(), studentId, AccountRole.STUDENT, "Tin quá hạn");
+        ReflectionTestUtils.setField(msg, "createdAt", createdAt);
+
+        when(messageRepository.findById(msg.getId())).thenReturn(Optional.of(msg));
+        when(conversationRepository.findById(conv.getId())).thenReturn(Optional.of(conv));
+
+        assertThatThrownBy(() -> fixedService.recallMessage(studentId, msg.getId()))
+                .isInstanceOf(RecallWindowExpiredException.class)
+                .extracting(ex -> ((RecallWindowExpiredException) ex).getCode())
+                .isEqualTo(RecallWindowExpiredException.CODE);
+
+        verify(mongoTemplate, never()).updateFirst(any(Query.class), any(Update.class), eq(UserMessage.class));
+        verifyNoInteractions(messagingTemplate);
+    }
+
+    @Test
+    @DisplayName("Thu hồi bởi người không phải tác giả trả 403; tin đã thu hồi trước đó là idempotent")
+    void recallMessage_NonOwnerAndAlreadyRecalled_HandledCorrectly() {
+        when(accountRepository.findById(advisorId)).thenReturn(Optional.of(advisor));
+        when(advisor.getRole()).thenReturn(AccountRole.ADVISOR);
+        when(advisor.getAccessStatus()).thenReturn(AccountAccessStatus.ACTIVE);
+
+        DirectConversation conv = new DirectConversation(studentId, advisorId);
+        UserMessage msg = new UserMessage(conv.getId(), studentId, AccountRole.STUDENT, "Tin của SV");
+        when(messageRepository.findById(msg.getId())).thenReturn(Optional.of(msg));
+        when(conversationRepository.findById(conv.getId())).thenReturn(Optional.of(conv));
+
+        assertThatThrownBy(() -> chatService.recallMessage(advisorId, msg.getId()))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(ex -> ((ResponseStatusException) ex).getStatusCode())
+                .isEqualTo(org.springframework.http.HttpStatus.FORBIDDEN);
+
+        when(accountRepository.findById(studentId)).thenReturn(Optional.of(student));
+        when(student.getRole()).thenReturn(AccountRole.STUDENT);
+        when(student.getAccessStatus()).thenReturn(AccountAccessStatus.ACTIVE);
+        ReflectionTestUtils.setField(msg, "deletedAt", Instant.now());
+
+        chatService.recallMessage(studentId, msg.getId());
+        verify(mongoTemplate, never()).updateFirst(any(Query.class), any(Update.class), eq(UserMessage.class));
+        verifyNoInteractions(messagingTemplate);
+    }
+
+    @Test
+    @DisplayName("Race condition thu hồi: modifiedCount=0 trả im lặng nếu đã deleted, ngược lại báo quá hạn")
+    void recallMessage_RaceModifiedZero_ChecksLatestState() {
+        Instant createdAt = Instant.parse("2026-12-03T10:00:00.000Z");
+        ChatServiceImpl fixedService = chatServiceAt(createdAt.plusSeconds(30));
+
+        when(accountRepository.findById(studentId)).thenReturn(Optional.of(student));
+        when(student.getRole()).thenReturn(AccountRole.STUDENT);
+        when(student.getAccessStatus()).thenReturn(AccountAccessStatus.ACTIVE);
+
+        DirectConversation conv = new DirectConversation(studentId, advisorId);
+        UserMessage freshMsg = new UserMessage(conv.getId(), studentId, AccountRole.STUDENT, "Race");
+        ReflectionTestUtils.setField(freshMsg, "createdAt", createdAt);
+
+        UserMessage deletedCopy = new UserMessage(conv.getId(), studentId, AccountRole.STUDENT, "Race");
+        ReflectionTestUtils.setField(deletedCopy, "id", freshMsg.getId());
+        ReflectionTestUtils.setField(deletedCopy, "content", "");
+        ReflectionTestUtils.setField(deletedCopy, "deletedAt", createdAt.plusSeconds(29));
+
+        when(conversationRepository.findById(conv.getId())).thenReturn(Optional.of(conv));
+        when(mongoTemplate.updateFirst(any(Query.class), any(Update.class), eq(UserMessage.class)))
+                .thenReturn(UpdateResult.acknowledged(0L, 0L, null));
+
+        when(messageRepository.findById(freshMsg.getId()))
+                .thenReturn(Optional.of(freshMsg))
+                .thenReturn(Optional.of(deletedCopy));
+        fixedService.recallMessage(studentId, freshMsg.getId());
+        verifyNoInteractions(messagingTemplate);
+
+        when(messageRepository.findById(freshMsg.getId())).thenReturn(Optional.of(freshMsg));
+        assertThatThrownBy(() -> fixedService.recallMessage(studentId, freshMsg.getId()))
+                .isInstanceOf(RecallWindowExpiredException.class);
+    }
+
+    @Test
+    @DisplayName("Retry gửi lại tin đã thu hồi phát MESSAGE_RECALLED thay vì CHAT")
+    void sendPrivateMessage_RetryRecalledMessage_EmitsRecalledNotChat() {
+        when(accountRepository.findById(studentId)).thenReturn(Optional.of(student));
+        when(accountRepository.findById(advisorId)).thenReturn(Optional.of(advisor));
+        when(student.getId()).thenReturn(studentId);
+        when(student.getRole()).thenReturn(AccountRole.STUDENT);
+        when(student.getEmail()).thenReturn("student@hcmute.edu.vn");
+        when(advisor.getId()).thenReturn(advisorId);
+        when(advisor.getRole()).thenReturn(AccountRole.ADVISOR);
+
+        DirectConversation conv = new DirectConversation(studentId, advisorId);
+        when(conversationRepository.findByStudentIdAndAdvisorIdAndConversationType(
+                studentId.toString(), advisorId.toString(), "ADVISOR"
+        )).thenReturn(Optional.of(conv));
+
+        UserMessage recalledExisting = new UserMessage(conv.getId(), studentId, AccountRole.STUDENT, "Tin gốc", "retry-recall-1");
+        ReflectionTestUtils.setField(recalledExisting, "content", "");
+        ReflectionTestUtils.setField(recalledExisting, "deletedAt", Instant.now());
+        when(mongoTemplate.findOne(any(Query.class), eq(UserMessage.class))).thenReturn(recalledExisting);
+
+        chatService.sendPrivateMessage(studentId, new SendChatMessageRequest(advisorId, "Tin gốc", "retry-recall-1"));
+
+        verify(messagingTemplate).convertAndSendToUser(
+                eq("student@hcmute.edu.vn"),
+                eq("/queue/message-changes"),
+                any(ChatMessageChangeEvent.class)
+        );
+        verify(messagingTemplate, never()).convertAndSendToUser(anyString(), eq("/queue/messages"), any());
+    }
+
+    private ChatServiceImpl chatServiceAt(Instant fixedInstant) {
+        return new ChatServiceImpl(
+                accountRepository,
+                advisorProfileRepository,
+                departmentRepository,
+                messagingTemplate,
+                conversationRepository,
+                messageRepository,
+                mongoTemplate,
+                Clock.fixed(fixedInstant, ZoneOffset.UTC)
+        );
     }
 }

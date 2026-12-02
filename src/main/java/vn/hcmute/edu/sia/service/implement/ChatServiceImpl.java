@@ -1,8 +1,8 @@
 package vn.hcmute.edu.sia.service.implement;
 
 import org.bson.Document;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
-import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
@@ -28,6 +28,7 @@ import vn.hcmute.edu.sia.enums.AccountAccessStatus;
 import vn.hcmute.edu.sia.enums.AccountRole;
 import vn.hcmute.edu.sia.enums.CatalogStatus;
 import vn.hcmute.edu.sia.enums.MessageSenderType;
+import vn.hcmute.edu.sia.exception.RecallWindowExpiredException;
 import vn.hcmute.edu.sia.repository.AccountRepository;
 import vn.hcmute.edu.sia.repository.AdvisorProfileRepository;
 import vn.hcmute.edu.sia.repository.ChatConversationRepository;
@@ -35,6 +36,7 @@ import vn.hcmute.edu.sia.repository.ChatMessageRepository;
 import vn.hcmute.edu.sia.repository.DepartmentRepository;
 import vn.hcmute.edu.sia.service.ChatService;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
@@ -42,7 +44,6 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Service
-@RequiredArgsConstructor
 public class ChatServiceImpl implements ChatService {
     private static final String USER_QUEUE_MESSAGES = "/queue/messages";
     private static final String USER_QUEUE_READ_RECEIPTS = "/queue/read-receipts";
@@ -55,6 +56,49 @@ public class ChatServiceImpl implements ChatService {
     private final ChatConversationRepository conversationRepository;
     private final ChatMessageRepository messageRepository;
     private final MongoTemplate mongoTemplate;
+    private final Clock clock;
+
+    @Autowired
+    public ChatServiceImpl(
+            AccountRepository accountRepository,
+            AdvisorProfileRepository advisorProfileRepository,
+            DepartmentRepository departmentRepository,
+            SimpMessagingTemplate messagingTemplate,
+            ChatConversationRepository conversationRepository,
+            ChatMessageRepository messageRepository,
+            MongoTemplate mongoTemplate
+    ) {
+        this(
+                accountRepository,
+                advisorProfileRepository,
+                departmentRepository,
+                messagingTemplate,
+                conversationRepository,
+                messageRepository,
+                mongoTemplate,
+                Clock.systemUTC()
+        );
+    }
+
+    public ChatServiceImpl(
+            AccountRepository accountRepository,
+            AdvisorProfileRepository advisorProfileRepository,
+            DepartmentRepository departmentRepository,
+            SimpMessagingTemplate messagingTemplate,
+            ChatConversationRepository conversationRepository,
+            ChatMessageRepository messageRepository,
+            MongoTemplate mongoTemplate,
+            Clock clock
+    ) {
+        this.accountRepository = accountRepository;
+        this.advisorProfileRepository = advisorProfileRepository;
+        this.departmentRepository = departmentRepository;
+        this.messagingTemplate = messagingTemplate;
+        this.conversationRepository = conversationRepository;
+        this.messageRepository = messageRepository;
+        this.mongoTemplate = mongoTemplate;
+        this.clock = clock != null ? clock : Clock.systemUTC();
+    }
 
     @Override
     public void sendPrivateMessage(
@@ -530,7 +574,7 @@ public class ChatServiceImpl implements ChatService {
             return;
         }
 
-        Instant now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+        Instant now = Instant.now(clock).truncatedTo(ChronoUnit.MILLIS);
         Query updateQuery = new Query(
                 Criteria.where("_id").is(userMessage.getId())
                         .and("conversation_id").is(conv.getId())
@@ -544,9 +588,7 @@ public class ChatServiceImpl implements ChatService {
 
         var result = mongoTemplate.updateFirst(updateQuery, update, UserMessage.class);
         if (result != null && result.getModifiedCount() > 0) {
-            String partnerId = conv.getStudentId().equals(actorId.toString())
-                    ? conv.getAdvisorId()
-                    : conv.getStudentId();
+            String partnerId = resolvePartnerId(conv, actorId);
             sendEventToUser(
                     actor.getEmail(),
                     USER_QUEUE_MESSAGE_CHANGES,
@@ -559,6 +601,82 @@ public class ChatServiceImpl implements ChatService {
                     )
             );
         }
+    }
+
+    @Override
+    public void recallMessage(UUID actorId, String messageId) {
+        Account actor = requireActiveChatAccount(actorId);
+        if (messageId == null || messageId.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Message not found");
+        }
+
+        ChatMessage rawMessage = messageRepository.findById(messageId.strip())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Message not found"));
+        if (!(rawMessage instanceof UserMessage userMessage)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Message not found");
+        }
+
+        DirectConversation conv = requireActiveDirectConversationForMember(
+                userMessage.getConversationId(),
+                actorId
+        );
+
+        if (!userMessage.isOwnedBy(actorId)) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "You can only recall messages you sent"
+            );
+        }
+
+        if (userMessage.isRecalled()) {
+            return;
+        }
+
+        Instant now = Instant.now(clock).truncatedTo(ChronoUnit.MILLIS);
+        if (!userMessage.isWithinRecallWindow(now)) {
+            throw new RecallWindowExpiredException();
+        }
+
+        Instant windowStart = now.minus(UserMessage.RECALL_WINDOW);
+        Query updateQuery = new Query(
+                Criteria.where("_id").is(userMessage.getId())
+                        .and("conversation_id").is(conv.getId())
+                        .and("sender_user_id").is(actorId.toString())
+                        .and("deleted_at").isNull()
+                        .and("created_at").gte(windowStart)
+        );
+        Update update = new Update()
+                .set("deleted_at", now)
+                .set("content", "")
+                .unset("forwarded_context")
+                .set("updated_at", now);
+
+        var result = mongoTemplate.updateFirst(updateQuery, update, UserMessage.class);
+        if (result == null || result.getModifiedCount() == 0) {
+            ChatMessage latest = messageRepository.findById(userMessage.getId()).orElse(null);
+            if (latest != null && latest.isDeleted()) {
+                return;
+            }
+            throw new RecallWindowExpiredException();
+        }
+
+        String partnerId = resolvePartnerId(conv, actorId);
+        ChatMessageChangeEvent event = ChatMessageChangeEvent.recalled(
+                userMessage.getId(),
+                conv.getId(),
+                actorId.toString(),
+                partnerId,
+                now
+        );
+        sendEventToUser(actor.getEmail(), USER_QUEUE_MESSAGE_CHANGES, event);
+        accountRepository.findById(UUID.fromString(partnerId))
+                .ifPresent(partner -> sendEventToUser(partner.getEmail(), USER_QUEUE_MESSAGE_CHANGES, event));
+    }
+
+    private static String resolvePartnerId(DirectConversation conv, UUID actorId) {
+        return conv.getStudentId().equals(actorId.toString())
+                ? conv.getAdvisorId()
+                : conv.getStudentId();
     }
 
     private Instant resolveTargetReadAt(DirectConversation conv, MarkChatReadRequest request) {
@@ -704,7 +822,7 @@ public class ChatServiceImpl implements ChatService {
         if (notifyRecipientIfRepaired
                 && repaired
                 && existingMessage.getCreatedAt() != null
-                && !existingMessage.getCreatedAt().isAfter(Instant.now().minusSeconds(1))) {
+                && !existingMessage.getCreatedAt().isAfter(Instant.now(clock).minusSeconds(1))) {
             sendEventToUser(recipient.getEmail(), USER_QUEUE_MESSAGES, event);
         }
         if (!existingMessage.isHiddenForSender()) {
