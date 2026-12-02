@@ -174,4 +174,29 @@ class ChatDomainTest {
         assertThat(msg.isWithinRecallWindow(createdAt.plusSeconds(120).plusMillis(1))).isFalse();
         assertThat(msg.isWithinRecallWindow(null)).isFalse();
     }
+
+    @Test
+    @DisplayName("Tạo AIMessage có replyToMessageId và UserMessage.forwardedAi theo ràng buộc note <= 500")
+    void forwardedAiContextAndFactory_Validation() {
+        AIMessage linkedAi = new AIMessage("ai-conv-1", "Trả lời AI", List.of(), "gemini", "  q-1  ");
+        assertThat(linkedAi.getReplyToMessageId()).isEqualTo("q-1");
+
+        ForwardedAiContext ctx = new ForwardedAiContext("ai-conv-1", "q-1", linkedAi.getId(), "Hỏi?", "Trả lời AI");
+        UUID studentId = UUID.randomUUID();
+        UserMessage defaultNote = UserMessage.forwardedAi("conv-1", studentId, "   ", ctx, "fwd-1");
+        assertThat(defaultNote.getContent()).isEqualTo(UserMessage.DEFAULT_FORWARD_CONTENT);
+        assertThat(defaultNote.getMessageType()).isEqualTo(UserMessage.MESSAGE_TYPE_FORWARDED_AI);
+        assertThat(defaultNote.getForwardedContext()).isSameAs(ctx);
+
+        UserMessage customNote = UserMessage.forwardedAi("conv-1", studentId, "  Thầy xem giúp em  ", ctx, "fwd-2");
+        assertThat(customNote.getContent()).isEqualTo("Thầy xem giúp em");
+
+        String tooLong = "x".repeat(501);
+        assertThatThrownBy(() -> UserMessage.forwardedAi("conv-1", studentId, tooLong, ctx, "fwd-3"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("500");
+
+        assertThatThrownBy(() -> new ForwardedAiContext("ai-conv-1", " ", "ai-1", "Q", "A"))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
 }

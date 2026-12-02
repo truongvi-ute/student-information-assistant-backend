@@ -24,12 +24,15 @@ public class AIMessage extends ChatMessage {
     @Field("model_name")
     private String modelName;
 
+    @Field("reply_to_message_id")
+    private String replyToMessageId;
+
     public AIMessage(
             String conversationId,
             String content,
             List<Citation> citations
     ) {
-        this(conversationId, content, citations, null);
+        this(conversationId, content, citations, null, null);
     }
 
     public AIMessage(
@@ -37,6 +40,16 @@ public class AIMessage extends ChatMessage {
             String content,
             List<Citation> citations,
             String modelName
+    ) {
+        this(conversationId, content, citations, modelName, null);
+    }
+
+    public AIMessage(
+            String conversationId,
+            String content,
+            List<Citation> citations,
+            String modelName,
+            String replyToMessageId
     ) {
         super(conversationId, MessageSenderType.AI, content, MAX_CONTENT_LENGTH);
         if (citations == null || citations.isEmpty()) {
@@ -49,6 +62,9 @@ public class AIMessage extends ChatMessage {
         }
         this.modelName = modelName != null && !modelName.isBlank()
                 ? modelName.strip()
+                : null;
+        this.replyToMessageId = replyToMessageId != null && !replyToMessageId.isBlank()
+                ? replyToMessageId.strip()
                 : null;
     }
 }

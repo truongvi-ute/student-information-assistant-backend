@@ -11,6 +11,7 @@ public record ChatMessageEvent(
         String message,
         String type,
         String messageType,
+        ForwardedAiContextResponse forwardedContext,
         Instant createdAt
 ) {
     public static ChatMessageEvent chat(
@@ -30,6 +31,7 @@ public record ChatMessageEvent(
                 recipientId,
                 message,
                 "TEXT",
+                null,
                 createdAt
         );
     }
@@ -44,6 +46,30 @@ public record ChatMessageEvent(
             String messageType,
             Instant createdAt
     ) {
+        return chat(
+                messageId,
+                conversationId,
+                clientMessageId,
+                senderId,
+                recipientId,
+                message,
+                messageType,
+                null,
+                createdAt
+        );
+    }
+
+    public static ChatMessageEvent chat(
+            String messageId,
+            String conversationId,
+            String clientMessageId,
+            String senderId,
+            String recipientId,
+            String message,
+            String messageType,
+            ForwardedAiContextResponse forwardedContext,
+            Instant createdAt
+    ) {
         String resolvedMessageType = (messageType == null || messageType.isBlank()) ? "TEXT" : messageType;
         return new ChatMessageEvent(
                 messageId,
@@ -54,6 +80,7 @@ public record ChatMessageEvent(
                 message,
                 "CHAT",
                 resolvedMessageType,
+                forwardedContext,
                 createdAt
         );
     }

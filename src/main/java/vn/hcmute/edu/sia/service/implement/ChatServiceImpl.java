@@ -15,14 +15,19 @@ import org.springframework.http.HttpStatus;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
+import vn.hcmute.edu.sia.dto.internal.ForwardChatMessageResult;
+import vn.hcmute.edu.sia.dto.request.ForwardAiMessageRequest;
 import vn.hcmute.edu.sia.dto.request.MarkChatReadRequest;
 import vn.hcmute.edu.sia.dto.request.SendChatMessageRequest;
 import vn.hcmute.edu.sia.dto.response.*;
+import vn.hcmute.edu.sia.entity.AIConversation;
+import vn.hcmute.edu.sia.entity.AIMessage;
 import vn.hcmute.edu.sia.entity.Account;
 import vn.hcmute.edu.sia.entity.AdvisorProfile;
 import vn.hcmute.edu.sia.entity.ChatConversation;
 import vn.hcmute.edu.sia.entity.ChatMessage;
 import vn.hcmute.edu.sia.entity.DirectConversation;
+import vn.hcmute.edu.sia.entity.ForwardedAiContext;
 import vn.hcmute.edu.sia.entity.UserMessage;
 import vn.hcmute.edu.sia.enums.AccountAccessStatus;
 import vn.hcmute.edu.sia.enums.AccountRole;
@@ -679,6 +684,149 @@ public class ChatServiceImpl implements ChatService {
                 : conv.getStudentId();
     }
 
+    @Override
+    public ForwardChatMessageResult forwardAiMessage(UUID studentId, ForwardAiMessageRequest request) {
+        Account student = requireActiveChatAccount(studentId);
+        if (student.getRole() != AccountRole.STUDENT) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only students can forward AI messages");
+        }
+        if (request == null || request.advisorId() == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Advisor ID is required");
+        }
+        if (request.sourceAiMessageId() == null || request.sourceAiMessageId().isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Source AI message ID is required");
+        }
+
+        String normalizedClientId;
+        try {
+            normalizedClientId = UserMessage.normalizeClientMessageId(request.clientMessageId());
+        } catch (IllegalArgumentException ex) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, ex.getMessage());
+        }
+        if (normalizedClientId == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Client message ID is required");
+        }
+
+        String note = request.note() != null ? request.note().strip() : null;
+        if (note != null && !note.isEmpty()
+                && note.codePointCount(0, note.length()) > UserMessage.MAX_FORWARD_NOTE_LENGTH) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Note must not exceed " + UserMessage.MAX_FORWARD_NOTE_LENGTH + " characters"
+            );
+        }
+
+        Account advisor = accountRepository.findById(request.advisorId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Advisor not found"));
+        if (advisor.getRole() != AccountRole.ADVISOR) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Recipient must be an advisor");
+        }
+        if (advisor.getAccessStatus() == AccountAccessStatus.BLOCKED) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Advisor account is blocked");
+        }
+
+        DirectConversation conv = getOrCreateConversation(student, advisor);
+
+        UserMessage existing = findExistingUserMessage(
+                conv.getId(),
+                studentId.toString(),
+                normalizedClientId
+        );
+        if (existing != null) {
+            return replayOrRejectRecalledForward(conv.getId(), existing, student, advisor);
+        }
+
+        ChatMessage rawAiMessage = messageRepository.findById(request.sourceAiMessageId().strip())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Source AI message not found"));
+        if (!(rawAiMessage instanceof AIMessage aiMessage) || aiMessage.isDeleted()) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Source AI message not found");
+        }
+
+        ChatConversation rawAiConv = conversationRepository.findById(aiMessage.getConversationId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Source AI conversation not found"));
+        if (!(rawAiConv instanceof AIConversation aiConv)
+                || aiConv.getDeletedAt() != null
+                || !studentId.toString().equals(aiConv.getStudentId())) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Source AI conversation not found");
+        }
+
+        String questionId = aiMessage.getReplyToMessageId();
+        if (questionId == null || questionId.isBlank()) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "This AI answer has no linked question and cannot be forwarded"
+            );
+        }
+
+        ChatMessage rawQuestion = messageRepository.findById(questionId.strip()).orElse(null);
+        if (!(rawQuestion instanceof UserMessage questionMsg)
+                || questionMsg.isDeleted()
+                || !aiConv.getId().equals(questionMsg.getConversationId())
+                || !questionMsg.isOwnedBy(studentId)) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Source question for this AI answer is no longer available"
+            );
+        }
+
+        ForwardedAiContext context = new ForwardedAiContext(
+                aiConv.getId(),
+                questionMsg.getId(),
+                aiMessage.getId(),
+                questionMsg.getContent(),
+                aiMessage.getContent()
+        );
+        UserMessage forwarded = UserMessage.forwardedAi(
+                conv.getId(),
+                studentId,
+                note,
+                context,
+                normalizedClientId
+        );
+
+        UserMessage saved;
+        try {
+            saved = messageRepository.insert(forwarded);
+        } catch (DuplicateKeyException ex) {
+            UserMessage racedExisting = findExistingUserMessage(
+                    conv.getId(),
+                    studentId.toString(),
+                    normalizedClientId
+            );
+            if (racedExisting == null) {
+                throw ex;
+            }
+            return replayOrRejectRecalledForward(conv.getId(), racedExisting, student, advisor);
+        }
+
+        updateConversationActivityTimestamp(conv.getId(), saved, true);
+        ChatMessageEvent event = toChatEvent(saved, studentId, advisor.getId());
+        sendEventToUser(advisor.getEmail(), USER_QUEUE_MESSAGES, event);
+        sendEventToUser(student.getEmail(), USER_QUEUE_MESSAGES, event);
+
+        return ForwardChatMessageResult.created(
+                toChatMessageResponse(saved, conv.getId(), studentId, advisor.getId())
+        );
+    }
+
+    private ForwardChatMessageResult replayOrRejectRecalledForward(
+            String conversationId,
+            UserMessage existing,
+            Account student,
+            Account advisor
+    ) {
+        if (existing.isRecalled()) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Forwarded message has already been recalled"
+            );
+        }
+        handleExistingDirectRetry(conversationId, existing, student, advisor, true);
+        return ForwardChatMessageResult.replayed(
+                toChatMessageResponse(existing, conversationId, student.getId(), advisor.getId())
+        );
+    }
+
     private Instant resolveTargetReadAt(DirectConversation conv, MarkChatReadRequest request) {
         if (request.lastMessageId() != null && !request.lastMessageId().isBlank()) {
             ChatMessage targetMsg = messageRepository.findById(request.lastMessageId().strip())
@@ -937,6 +1085,7 @@ public class ChatServiceImpl implements ChatService {
                 recipientId,
                 message.getContent(),
                 message.getMessageType(),
+                ForwardedAiContextResponse.from(message.getForwardedContext()),
                 message.getCreatedAt()
         );
     }
@@ -962,6 +1111,8 @@ public class ChatServiceImpl implements ChatService {
                 senderId.toString(),
                 recipientId.toString(),
                 saved.getContent(),
+                saved.getMessageType(),
+                ForwardedAiContextResponse.from(saved.getForwardedContext()),
                 saved.getCreatedAt()
         );
     }

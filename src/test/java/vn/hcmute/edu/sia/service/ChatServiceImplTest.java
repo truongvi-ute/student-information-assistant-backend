@@ -27,6 +27,8 @@ import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.server.ResponseStatusException;
+import vn.hcmute.edu.sia.dto.internal.ForwardChatMessageResult;
+import vn.hcmute.edu.sia.dto.request.ForwardAiMessageRequest;
 import vn.hcmute.edu.sia.dto.request.MarkChatReadRequest;
 import vn.hcmute.edu.sia.dto.request.SendChatMessageRequest;
 import vn.hcmute.edu.sia.dto.response.ChatConversationResponse;
@@ -35,12 +37,15 @@ import vn.hcmute.edu.sia.dto.response.ChatMessageChangeEvent;
 import vn.hcmute.edu.sia.dto.response.ChatMessageEvent;
 import vn.hcmute.edu.sia.dto.response.ChatReadReceiptEvent;
 import vn.hcmute.edu.sia.dto.response.MarkChatReadResponse;
+import vn.hcmute.edu.sia.entity.AIConversation;
+import vn.hcmute.edu.sia.entity.AIMessage;
 import vn.hcmute.edu.sia.entity.Account;
 import vn.hcmute.edu.sia.entity.AdvisorProfile;
 import vn.hcmute.edu.sia.entity.ChatConversation;
 import vn.hcmute.edu.sia.entity.ChatMessage;
 import vn.hcmute.edu.sia.entity.Department;
 import vn.hcmute.edu.sia.entity.DirectConversation;
+import vn.hcmute.edu.sia.entity.ForwardedAiContext;
 import vn.hcmute.edu.sia.entity.UserMessage;
 import vn.hcmute.edu.sia.enums.AccountAccessStatus;
 import vn.hcmute.edu.sia.enums.AccountRole;
@@ -753,5 +758,151 @@ class ChatServiceImplTest {
                 mongoTemplate,
                 Clock.fixed(fixedInstant, ZoneOffset.UTC)
         );
+    }
+
+    @Test
+    @DisplayName("Chuyển tiếp cặp hỏi đáp AI tạo bản sao độc lập FORWARDED_AI và phát cho cả hai phía")
+    void forwardAiMessage_ValidSource_CreatesSnapshotAndBroadcasts() {
+        when(accountRepository.findById(studentId)).thenReturn(Optional.of(student));
+        when(accountRepository.findById(advisorId)).thenReturn(Optional.of(advisor));
+        when(student.getId()).thenReturn(studentId);
+        when(student.getRole()).thenReturn(AccountRole.STUDENT);
+        when(student.getAccessStatus()).thenReturn(AccountAccessStatus.ACTIVE);
+        when(student.getEmail()).thenReturn("student@hcmute.edu.vn");
+        when(advisor.getId()).thenReturn(advisorId);
+        when(advisor.getRole()).thenReturn(AccountRole.ADVISOR);
+        when(advisor.getAccessStatus()).thenReturn(AccountAccessStatus.ACTIVE);
+        when(advisor.getEmail()).thenReturn("advisor@hcmute.edu.vn");
+
+        DirectConversation directConv = new DirectConversation(studentId, advisorId);
+        when(conversationRepository.findByStudentIdAndAdvisorIdAndConversationType(
+                studentId.toString(), advisorId.toString(), "ADVISOR"
+        )).thenReturn(Optional.of(directConv));
+        when(mongoTemplate.findOne(any(Query.class), eq(UserMessage.class))).thenReturn(null);
+
+        AIConversation aiConv = new AIConversation(studentId, "Học bổng", null);
+        UserMessage question = new UserMessage(aiConv.getId(), studentId, AccountRole.STUDENT, "GPA 3.2 có đạt học bổng?");
+        AIMessage aiAnswer = new AIMessage(aiConv.getId(), "Theo quy chế là đạt.", List.of(), null, question.getId());
+
+        when(messageRepository.findById(aiAnswer.getId())).thenReturn(Optional.of(aiAnswer));
+        when(conversationRepository.findById(aiConv.getId())).thenReturn(Optional.of(aiConv));
+        when(messageRepository.findById(question.getId())).thenReturn(Optional.of(question));
+        when(messageRepository.insert(any(UserMessage.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        ForwardChatMessageResult result = chatService.forwardAiMessage(
+                studentId,
+                new ForwardAiMessageRequest(advisorId, aiAnswer.getId(), "Em hỏi thêm về phần này", "cid-fwd-1")
+        );
+
+        assertThat(result.created()).isTrue();
+        assertThat(result.message().messageType()).isEqualTo("FORWARDED_AI");
+        assertThat(result.message().message()).isEqualTo("Em hỏi thêm về phần này");
+        assertThat(result.message().forwardedContext()).isNotNull();
+        assertThat(result.message().forwardedContext().question()).isEqualTo("GPA 3.2 có đạt học bổng?");
+        assertThat(result.message().forwardedContext().answer()).isEqualTo("Theo quy chế là đạt.");
+
+        ArgumentCaptor<ChatMessageEvent> eventCaptor = ArgumentCaptor.forClass(ChatMessageEvent.class);
+        verify(messagingTemplate).convertAndSendToUser(
+                eq("advisor@hcmute.edu.vn"), eq("/queue/messages"), eventCaptor.capture()
+        );
+        verify(messagingTemplate).convertAndSendToUser(
+                eq("student@hcmute.edu.vn"), eq("/queue/messages"), eq(eventCaptor.getValue())
+        );
+        assertThat(eventCaptor.getValue().messageType()).isEqualTo("FORWARDED_AI");
+        assertThat(eventCaptor.getValue().forwardedContext().sourceAiMessageId()).isEqualTo(aiAnswer.getId());
+    }
+
+    @Test
+    @DisplayName("Retry forward cùng clientMessageId thành công ngay cả khi nguồn chatbot đã bị xóa, từ chối 409 nếu bản đích đã thu hồi")
+    void forwardAiMessage_RetryWithoutSource_ReplaysAndRejectsRecalled() {
+        when(accountRepository.findById(studentId)).thenReturn(Optional.of(student));
+        when(accountRepository.findById(advisorId)).thenReturn(Optional.of(advisor));
+        when(student.getId()).thenReturn(studentId);
+        when(student.getRole()).thenReturn(AccountRole.STUDENT);
+        when(student.getAccessStatus()).thenReturn(AccountAccessStatus.ACTIVE);
+        when(student.getEmail()).thenReturn("student@hcmute.edu.vn");
+        when(advisor.getId()).thenReturn(advisorId);
+        when(advisor.getRole()).thenReturn(AccountRole.ADVISOR);
+        when(advisor.getAccessStatus()).thenReturn(AccountAccessStatus.ACTIVE);
+
+        DirectConversation directConv = new DirectConversation(studentId, advisorId);
+        when(conversationRepository.findByStudentIdAndAdvisorIdAndConversationType(
+                studentId.toString(), advisorId.toString(), "ADVISOR"
+        )).thenReturn(Optional.of(directConv));
+
+        ForwardedAiContext ctx = new ForwardedAiContext("ai-conv-deleted", "q-1", "ai-1", "Hỏi?", "Đáp.");
+        UserMessage existing = UserMessage.forwardedAi(directConv.getId(), studentId, null, ctx, "cid-fwd-retry");
+        when(mongoTemplate.findOne(any(Query.class), eq(UserMessage.class))).thenReturn(existing);
+
+        ForwardChatMessageResult replayed = chatService.forwardAiMessage(
+                studentId,
+                new ForwardAiMessageRequest(advisorId, "ai-1", null, "cid-fwd-retry")
+        );
+        assertThat(replayed.created()).isFalse();
+        assertThat(replayed.message().messageId()).isEqualTo(existing.getId());
+        verify(messageRepository, never()).findById("ai-1");
+
+        ReflectionTestUtils.setField(existing, "deletedAt", Instant.now());
+        assertThatThrownBy(() -> chatService.forwardAiMessage(
+                studentId,
+                new ForwardAiMessageRequest(advisorId, "ai-1", null, "cid-fwd-retry")
+        ))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(ex -> ((ResponseStatusException) ex).getStatusCode())
+                .isEqualTo(org.springframework.http.HttpStatus.CONFLICT);
+    }
+
+    @Test
+    @DisplayName("Chặn 409 với tin AI cũ thiếu replyToMessageId, 403 với ADVISOR và 404 với hội thoại người khác")
+    void forwardAiMessage_ValidationAndAccessGuards() {
+        when(accountRepository.findById(advisorId)).thenReturn(Optional.of(advisor));
+        when(advisor.getRole()).thenReturn(AccountRole.ADVISOR);
+        when(advisor.getAccessStatus()).thenReturn(AccountAccessStatus.ACTIVE);
+
+        assertThatThrownBy(() -> chatService.forwardAiMessage(
+                advisorId,
+                new ForwardAiMessageRequest(studentId, "ai-1", null, "cid-1")
+        ))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(ex -> ((ResponseStatusException) ex).getStatusCode())
+                .isEqualTo(org.springframework.http.HttpStatus.FORBIDDEN);
+
+        when(accountRepository.findById(studentId)).thenReturn(Optional.of(student));
+        when(student.getId()).thenReturn(studentId);
+        when(student.getRole()).thenReturn(AccountRole.STUDENT);
+        when(student.getAccessStatus()).thenReturn(AccountAccessStatus.ACTIVE);
+        when(advisor.getId()).thenReturn(advisorId);
+
+        DirectConversation directConv = new DirectConversation(studentId, advisorId);
+        when(conversationRepository.findByStudentIdAndAdvisorIdAndConversationType(
+                studentId.toString(), advisorId.toString(), "ADVISOR"
+        )).thenReturn(Optional.of(directConv));
+        when(mongoTemplate.findOne(any(Query.class), eq(UserMessage.class))).thenReturn(null);
+
+        AIConversation ownAiConv = new AIConversation(studentId, "Cũ", null);
+        AIMessage legacyAi = new AIMessage(ownAiConv.getId(), "Tin AI cũ không có replyToMessageId", List.of());
+        when(messageRepository.findById(legacyAi.getId())).thenReturn(Optional.of(legacyAi));
+        when(conversationRepository.findById(ownAiConv.getId())).thenReturn(Optional.of(ownAiConv));
+
+        assertThatThrownBy(() -> chatService.forwardAiMessage(
+                studentId,
+                new ForwardAiMessageRequest(advisorId, legacyAi.getId(), null, "cid-legacy")
+        ))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(ex -> ((ResponseStatusException) ex).getStatusCode())
+                .isEqualTo(org.springframework.http.HttpStatus.CONFLICT);
+
+        AIConversation otherAiConv = new AIConversation(UUID.randomUUID(), "Của người khác", null);
+        AIMessage otherAi = new AIMessage(otherAiConv.getId(), "Đáp", List.of(), null, "q-other");
+        when(messageRepository.findById(otherAi.getId())).thenReturn(Optional.of(otherAi));
+        when(conversationRepository.findById(otherAiConv.getId())).thenReturn(Optional.of(otherAiConv));
+
+        assertThatThrownBy(() -> chatService.forwardAiMessage(
+                studentId,
+                new ForwardAiMessageRequest(advisorId, otherAi.getId(), null, "cid-other")
+        ))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(ex -> ((ResponseStatusException) ex).getStatusCode())
+                .isEqualTo(org.springframework.http.HttpStatus.NOT_FOUND);
     }
 }

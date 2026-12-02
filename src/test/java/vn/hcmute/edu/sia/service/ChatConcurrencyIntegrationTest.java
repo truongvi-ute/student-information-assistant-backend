@@ -27,11 +27,14 @@ import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.messaging.support.ExecutorSubscribableChannel;
 import org.springframework.test.util.ReflectionTestUtils;
+import vn.hcmute.edu.sia.dto.request.ForwardAiMessageRequest;
 import vn.hcmute.edu.sia.dto.request.MarkChatReadRequest;
 import vn.hcmute.edu.sia.dto.request.SendChatMessageRequest;
 import vn.hcmute.edu.sia.dto.response.ChatConversationResponse;
 import vn.hcmute.edu.sia.dto.response.ChatReadReceiptEvent;
 import vn.hcmute.edu.sia.dto.response.MarkChatReadResponse;
+import vn.hcmute.edu.sia.entity.AIConversation;
+import vn.hcmute.edu.sia.entity.AIMessage;
 import vn.hcmute.edu.sia.entity.Account;
 import vn.hcmute.edu.sia.entity.ChatConversation;
 import vn.hcmute.edu.sia.entity.ChatMessage;
@@ -416,6 +419,45 @@ class ChatConcurrencyIntegrationTest {
                     assertThat(frame.destination()).isEqualTo("/queue/message-changes");
                 })
                 .noneMatch(frame -> "/queue/messages".equals(frame.destination()));
+    }
+
+    @Test
+    @DisplayName("MongoDB thật: chuyển tiếp Q&A giữ bản sao độc lập khi xóa nguồn AI và thu hồi bản đích sạch sẽ")
+    void forwardAiMessage_RealMongo_IndependentSnapshotAndRecall() {
+        AIConversation aiConv = conversationRepository.insert(new AIConversation(studentId, "Học phí", null));
+        UserMessage question = new UserMessage(aiConv.getId(), studentId, AccountRole.STUDENT, "Hạn đóng học phí?");
+        AIMessage answer = new AIMessage(aiConv.getId(), "Hạn đóng là trước ngày 15.", List.of(), null, question.getId());
+        messageRepository.saveAll(List.of(question, answer));
+
+        var created = chatService.forwardAiMessage(
+                studentId,
+                new ForwardAiMessageRequest(advisorId1, answer.getId(), "Em nhờ thầy xác nhận", "fwd-mongo-1")
+        );
+        assertThat(created.created()).isTrue();
+        assertThat(created.message().messageType()).isEqualTo("FORWARDED_AI");
+
+        aiConv.softDelete();
+        conversationRepository.save(aiConv);
+        question.deleteMessage();
+        answer.deleteMessage();
+        messageRepository.saveAll(List.of(question, answer));
+
+        var advisorHistory = chatService.getHistory(advisorId1, studentId, 0, 10);
+        assertThat(advisorHistory.messages()).hasSize(1);
+        assertThat(advisorHistory.messages().getFirst().forwardedContext().question()).isEqualTo("Hạn đóng học phí?");
+
+        var replayed = chatService.forwardAiMessage(
+                studentId,
+                new ForwardAiMessageRequest(advisorId1, answer.getId(), "Em nhờ thầy xác nhận", "fwd-mongo-1")
+        );
+        assertThat(replayed.created()).isFalse();
+        assertThat(replayed.message().messageId()).isEqualTo(created.message().messageId());
+
+        chatService.recallMessage(studentId, created.message().messageId());
+        assertThat(chatService.getHistory(advisorId1, studentId, 0, 10).messages()).isEmpty();
+        UserMessage persistedAfterRecall = (UserMessage) messageRepository.findById(created.message().messageId()).orElseThrow();
+        assertThat(persistedAfterRecall.getForwardedContext()).isNull();
+        assertThat(persistedAfterRecall.getContent()).isEmpty();
     }
 
     private void ensureEntityIndexes() {
