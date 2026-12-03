@@ -109,19 +109,29 @@ class ChatConcurrencyIntegrationTest {
         lenient().when(accountRepository.findById(studentId)).thenReturn(Optional.of(student));
         lenient().when(accountRepository.findById(advisorId1)).thenReturn(Optional.of(advisor1));
         lenient().when(accountRepository.findById(advisorId2)).thenReturn(Optional.of(advisor2));
-        lenient().when(accountRepository.findAllById(any())).thenReturn(List.of(advisor1, advisor2));
+        lenient().when(accountRepository.findAllById(any())).thenReturn(List.of(student, advisor1, advisor2));
         lenient().when(advisorProfileRepository.findAllWithAccountAndDepartmentByAccountIdIn(any(), eq(AccountRole.ADVISOR)))
                 .thenReturn(List.of());
     }
 
     @AfterEach
     void cleanUpMongo() {
-        List<DirectConversation> createdConvs = conversationRepository
+        List<DirectConversation> createdDirect = conversationRepository
                 .findByStudentIdAndConversationType(studentId.toString(), "ADVISOR");
-        if (!createdConvs.isEmpty()) {
-            List<String> convIds = createdConvs.stream().map(DirectConversation::getId).toList();
-            mongoTemplate.remove(new Query(Criteria.where("conversation_id").in(convIds)), UserMessage.class);
+        if (!createdDirect.isEmpty()) {
+            List<String> convIds = createdDirect.stream().map(DirectConversation::getId).toList();
+            mongoTemplate.remove(new Query(Criteria.where("conversation_id").in(convIds)), ChatMessage.class);
             mongoTemplate.remove(new Query(Criteria.where("_id").in(convIds)), ChatConversation.class);
+        }
+
+        List<AIConversation> createdAi = mongoTemplate.find(
+                new Query(Criteria.where("student_id").is(studentId.toString()).and("conversation_type").is("AI")),
+                AIConversation.class
+        );
+        if (!createdAi.isEmpty()) {
+            List<String> aiConvIds = createdAi.stream().map(AIConversation::getId).toList();
+            mongoTemplate.remove(new Query(Criteria.where("conversation_id").in(aiConvIds)), ChatMessage.class);
+            mongoTemplate.remove(new Query(Criteria.where("_id").in(aiConvIds)), ChatConversation.class);
         }
     }
 
@@ -415,7 +425,7 @@ class ChatConcurrencyIntegrationTest {
         chatService.sendPrivateMessage(studentId, new SendChatMessageRequest(advisorId1, "Tin vừa gửi", "recent-cid"));
         assertThat(messagingTemplate.sent)
                 .anySatisfy(frame -> {
-                    assertThat(frame.user()).isEqualTo("student@hcmute.edu.vn");
+                    assertThat(frame.user()).isEqualTo(student.getEmail());
                     assertThat(frame.destination()).isEqualTo("/queue/message-changes");
                 })
                 .noneMatch(frame -> "/queue/messages".equals(frame.destination()));
