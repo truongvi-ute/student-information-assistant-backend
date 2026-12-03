@@ -765,7 +765,6 @@ class ChatServiceImplTest {
     void forwardAiMessage_ValidSource_CreatesSnapshotAndBroadcasts() {
         when(accountRepository.findById(studentId)).thenReturn(Optional.of(student));
         when(accountRepository.findById(advisorId)).thenReturn(Optional.of(advisor));
-        when(student.getId()).thenReturn(studentId);
         when(student.getRole()).thenReturn(AccountRole.STUDENT);
         when(student.getAccessStatus()).thenReturn(AccountAccessStatus.ACTIVE);
         when(student.getEmail()).thenReturn("student@hcmute.edu.vn");
@@ -868,7 +867,6 @@ class ChatServiceImplTest {
                 .isEqualTo(org.springframework.http.HttpStatus.FORBIDDEN);
 
         when(accountRepository.findById(studentId)).thenReturn(Optional.of(student));
-        when(student.getId()).thenReturn(studentId);
         when(student.getRole()).thenReturn(AccountRole.STUDENT);
         when(student.getAccessStatus()).thenReturn(AccountAccessStatus.ACTIVE);
         when(advisor.getId()).thenReturn(advisorId);
@@ -876,8 +874,7 @@ class ChatServiceImplTest {
         DirectConversation directConv = new DirectConversation(studentId, advisorId);
         when(conversationRepository.findByStudentIdAndAdvisorIdAndConversationType(
                 studentId.toString(), advisorId.toString(), "ADVISOR"
-        )).thenReturn(Optional.of(directConv));
-        when(mongoTemplate.findOne(any(Query.class), eq(UserMessage.class))).thenReturn(null);
+        )).thenReturn(Optional.empty());
 
         AIConversation ownAiConv = new AIConversation(studentId, "Cũ", null);
         AIMessage legacyAi = new AIMessage(ownAiConv.getId(), "Tin AI cũ không có replyToMessageId", List.of());
@@ -892,6 +889,8 @@ class ChatServiceImplTest {
                 .extracting(ex -> ((ResponseStatusException) ex).getStatusCode())
                 .isEqualTo(org.springframework.http.HttpStatus.CONFLICT);
 
+        verify(conversationRepository, never()).insert(any(DirectConversation.class));
+
         AIConversation otherAiConv = new AIConversation(UUID.randomUUID(), "Của người khác", null);
         AIMessage otherAi = new AIMessage(otherAiConv.getId(), "Đáp", List.of(), null, "q-other");
         when(messageRepository.findById(otherAi.getId())).thenReturn(Optional.of(otherAi));
@@ -904,5 +903,19 @@ class ChatServiceImplTest {
                 .isInstanceOf(ResponseStatusException.class)
                 .extracting(ex -> ((ResponseStatusException) ex).getStatusCode())
                 .isEqualTo(org.springframework.http.HttpStatus.NOT_FOUND);
+
+        when(conversationRepository.findByStudentIdAndAdvisorIdAndConversationType(
+                studentId.toString(), advisorId.toString(), "ADVISOR"
+        )).thenReturn(Optional.of(directConv));
+        UserMessage textCollision = new UserMessage(directConv.getId(), studentId, AccountRole.STUDENT, "Tin TEXT", "cid-conflict");
+        when(mongoTemplate.findOne(any(Query.class), eq(UserMessage.class))).thenReturn(textCollision);
+
+        assertThatThrownBy(() -> chatService.forwardAiMessage(
+                studentId,
+                new ForwardAiMessageRequest(advisorId, otherAi.getId(), null, "cid-conflict")
+        ))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(ex -> ((ResponseStatusException) ex).getStatusCode())
+                .isEqualTo(org.springframework.http.HttpStatus.CONFLICT);
     }
 }

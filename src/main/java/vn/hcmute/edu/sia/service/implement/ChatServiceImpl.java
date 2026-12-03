@@ -725,18 +725,31 @@ public class ChatServiceImpl implements ChatService {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Advisor account is blocked");
         }
 
-        DirectConversation conv = getOrCreateConversation(student, advisor);
-
-        UserMessage existing = findExistingUserMessage(
-                conv.getId(),
-                studentId.toString(),
-                normalizedClientId
-        );
-        if (existing != null) {
-            return replayOrRejectRecalledForward(conv.getId(), existing, student, advisor);
+        String sourceAiMessageId = request.sourceAiMessageId().strip();
+        Optional<DirectConversation> existingConvOpt = conversationRepository
+                .findByStudentIdAndAdvisorIdAndConversationType(
+                        studentId.toString(),
+                        advisor.getId().toString(),
+                        "ADVISOR"
+                );
+        if (existingConvOpt.isPresent()) {
+            UserMessage existing = findExistingUserMessage(
+                    existingConvOpt.get().getId(),
+                    studentId.toString(),
+                    normalizedClientId
+            );
+            if (existing != null) {
+                return replayOrRejectForward(
+                        existingConvOpt.get().getId(),
+                        existing,
+                        sourceAiMessageId,
+                        student,
+                        advisor
+                );
+            }
         }
 
-        ChatMessage rawAiMessage = messageRepository.findById(request.sourceAiMessageId().strip())
+        ChatMessage rawAiMessage = messageRepository.findById(sourceAiMessageId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Source AI message not found"));
         if (!(rawAiMessage instanceof AIMessage aiMessage) || aiMessage.isDeleted()) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Source AI message not found");
@@ -769,6 +782,9 @@ public class ChatServiceImpl implements ChatService {
             );
         }
 
+        DirectConversation conv = existingConvOpt
+                .orElseGet(() -> getOrCreateConversation(student, advisor));
+
         ForwardedAiContext context = new ForwardedAiContext(
                 aiConv.getId(),
                 questionMsg.getId(),
@@ -796,7 +812,7 @@ public class ChatServiceImpl implements ChatService {
             if (racedExisting == null) {
                 throw ex;
             }
-            return replayOrRejectRecalledForward(conv.getId(), racedExisting, student, advisor);
+            return replayOrRejectForward(conv.getId(), racedExisting, sourceAiMessageId, student, advisor);
         }
 
         updateConversationActivityTimestamp(conv.getId(), saved, true);
@@ -809,9 +825,10 @@ public class ChatServiceImpl implements ChatService {
         );
     }
 
-    private ForwardChatMessageResult replayOrRejectRecalledForward(
+    private ForwardChatMessageResult replayOrRejectForward(
             String conversationId,
             UserMessage existing,
+            String requestedSourceAiMessageId,
             Account student,
             Account advisor
     ) {
@@ -819,6 +836,14 @@ public class ChatServiceImpl implements ChatService {
             throw new ResponseStatusException(
                     HttpStatus.CONFLICT,
                     "Forwarded message has already been recalled"
+            );
+        }
+        if (!UserMessage.MESSAGE_TYPE_FORWARDED_AI.equals(existing.getMessageType())
+                || existing.getForwardedContext() == null
+                || !requestedSourceAiMessageId.equals(existing.getForwardedContext().getSourceAiMessageId())) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Client message ID conflicts with another message"
             );
         }
         handleExistingDirectRetry(conversationId, existing, student, advisor, true);
