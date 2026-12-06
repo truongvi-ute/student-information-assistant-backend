@@ -1,5 +1,6 @@
 package vn.hcmute.edu.sia.repository;
 
+import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -37,4 +38,12 @@ public interface DocumentRepository extends JpaRepository<Document, UUID> {
               AND d.ragStatus = vn.hcmute.edu.sia.enums.RagStatus.READY
             """)
     List<UUID> findRagEligibleDocumentIds();
+
+    @Query("""
+            SELECT d FROM Document d
+            WHERE d.lifecycleStatus = vn.hcmute.edu.sia.enums.DocumentLifecycleStatus.DRAFT
+              AND d.ragStatus = vn.hcmute.edu.sia.enums.RagStatus.PROCESSING
+              AND d.updatedAt < :cutoff
+            """)
+    List<Document> findStaleProcessingDocuments(@Param("cutoff") Instant cutoff);
 }
