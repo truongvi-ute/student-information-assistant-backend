@@ -11,6 +11,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
+import vn.hcmute.edu.sia.config.AiServiceConfig;
 import vn.hcmute.edu.sia.dto.internal.AiServiceChatHistoryMessage;
 import vn.hcmute.edu.sia.dto.internal.AiServiceChatRequest;
 import vn.hcmute.edu.sia.dto.internal.AiServiceChatResponse;
@@ -22,6 +23,8 @@ import vn.hcmute.edu.sia.service.implement.AiServiceClientImpl;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.content;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.headerDoesNotExist;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
@@ -244,5 +247,66 @@ class AiServiceClientTest {
                 .isInstanceOf(AiServiceException.class)
                 .extracting(ex -> ((AiServiceException) ex).getStatus())
                 .isEqualTo(HttpStatus.BAD_GATEWAY);
+    }
+
+    @Test
+    @DisplayName("Tự động gắn header X-Internal-Api-Key đã chuẩn hóa khi cấu hình có key")
+    void aiServiceConfig_AttachesStrippedInternalApiKeyHeaderWhenPresent() {
+        RestClient.Builder builder = new AiServiceConfig().configureRestClientBuilder(
+                RestClient.builder(),
+                "http://localhost:8000",
+                5000L,
+                90000L,
+                "  secret-internal-key  "
+        );
+        MockRestServiceServer configuredServer = MockRestServiceServer.bindTo(builder).build();
+        AiServiceClient configuredClient = new AiServiceClientImpl(builder.build());
+
+        configuredServer.expect(requestTo("http://localhost:8000/v1/chat"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(header(AiServiceConfig.INTERNAL_API_KEY_HEADER, "secret-internal-key"))
+                .andRespond(withSuccess(
+                        "{\"question\":\"Q\",\"answer\":\"A\",\"sources\":[]}",
+                        MediaType.APPLICATION_JSON
+                ));
+        configuredServer.expect(requestTo("http://localhost:8000/v1/documents/doc-1"))
+                .andExpect(method(HttpMethod.DELETE))
+                .andExpect(header(AiServiceConfig.INTERNAL_API_KEY_HEADER, "secret-internal-key"))
+                .andRespond(withSuccess(
+                        "{\"status\":\"deleted\",\"document_id\":\"doc-1\",\"message\":\"ok\"}",
+                        MediaType.APPLICATION_JSON
+                ));
+
+        configuredClient.chat(new AiServiceChatRequest("Q", 5));
+        configuredClient.deleteDocumentVectors("doc-1");
+
+        configuredServer.verify();
+    }
+
+    @Test
+    @DisplayName("Không gắn header X-Internal-Api-Key khi cấu hình key rỗng hoặc null")
+    void aiServiceConfig_OmitsInternalApiKeyHeaderWhenBlankOrNull() {
+        for (String emptyKey : new String[]{"   ", null}) {
+            RestClient.Builder builder = new AiServiceConfig().configureRestClientBuilder(
+                    RestClient.builder(),
+                    "http://localhost:8000",
+                    5000L,
+                    90000L,
+                    emptyKey
+            );
+            MockRestServiceServer configuredServer = MockRestServiceServer.bindTo(builder).build();
+            AiServiceClient configuredClient = new AiServiceClientImpl(builder.build());
+
+            configuredServer.expect(requestTo("http://localhost:8000/v1/chat"))
+                    .andExpect(method(HttpMethod.POST))
+                    .andExpect(headerDoesNotExist(AiServiceConfig.INTERNAL_API_KEY_HEADER))
+                    .andRespond(withSuccess(
+                            "{\"question\":\"Q\",\"answer\":\"A\",\"sources\":[]}",
+                            MediaType.APPLICATION_JSON
+                    ));
+
+            configuredClient.chat(new AiServiceChatRequest("Q", 5));
+            configuredServer.verify();
+        }
     }
 }

@@ -1,5 +1,7 @@
 package vn.hcmute.edu.sia.entity;
 
+import java.util.UUID;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -57,6 +59,7 @@ class DocumentTest {
 
         doc.startRagProcessing();
         assertThat(doc.getRagStatus()).isEqualTo(RagStatus.PROCESSING);
+        assertThat(doc.getRagAttemptId()).isNotNull();
 
         doc.completeRagIndexing();
         assertThat(doc.getRagStatus()).isEqualTo(RagStatus.READY);
@@ -115,6 +118,22 @@ class DocumentTest {
         assertThat(doc.getLifecycleStatus()).isEqualTo(DocumentLifecycleStatus.ARCHIVED);
         assertThat(doc.getRagStatus()).isEqualTo(RagStatus.DISABLED);
         assertThat(doc.isDownloadable()).isFalse();
+    }
+
+    @Test
+    @DisplayName("retryRagProcessing sinh ragAttemptId mới khác lần xử lý đầu tiên")
+    void retryRagProcessing_GeneratesNewAttemptId() {
+        Document doc = new Document(advisor, "Quy chế", null, true, "f.pdf", "p", "application/pdf", 1024L, "a".repeat(64));
+        doc.startRagProcessing();
+        UUID firstAttempt = doc.getRagAttemptId();
+        doc.failRagIndexing();
+
+        UUID retryAttempt = doc.retryRagProcessing();
+
+        assertThat(firstAttempt).isNotNull();
+        assertThat(retryAttempt).isNotNull().isNotEqualTo(firstAttempt);
+        assertThat(doc.getRagAttemptId()).isEqualTo(retryAttempt);
+        assertThat(doc.getRagStatus()).isEqualTo(RagStatus.PROCESSING);
     }
 }
 

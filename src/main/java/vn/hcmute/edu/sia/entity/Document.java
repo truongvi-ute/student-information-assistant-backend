@@ -147,6 +147,7 @@ public class Document {
     }
 
     public void startRagProcessing() {
+        this.ragAttemptId = UUID.randomUUID();
         this.ragStatus = RagStatus.PROCESSING;
     }
 
@@ -154,7 +155,6 @@ public class Document {
         if (lifecycleStatus != DocumentLifecycleStatus.DRAFT || ragStatus != RagStatus.FAILED) {
             throw new IllegalStateException("Only failed drafts can be processed again");
         }
-        this.ragAttemptId = UUID.randomUUID();
         startRagProcessing();
         return ragAttemptId;
     }

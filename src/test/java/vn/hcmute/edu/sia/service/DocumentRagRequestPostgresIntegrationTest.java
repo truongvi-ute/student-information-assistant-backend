@@ -494,7 +494,9 @@ class DocumentRagRequestPostgresIntegrationTest {
 
         UUID addReqId = requestService.createAddRequest(advisor.getId(), draftDoc.getId());
         requestService.approveRequest(admin.getId(), addReqId);
-        ragStatusService.markReady(draftDoc.getId());
+        Document processingDoc = documentRepository.findById(draftDoc.getId()).orElseThrow();
+        assertThat(processingDoc.getRagAttemptId()).isNotNull();
+        ragStatusService.markReady(draftDoc.getId(), processingDoc.getRagAttemptId());
 
         Document readyDoc = documentRepository.findById(draftDoc.getId()).orElseThrow();
         assertThat(readyDoc.getLifecycleStatus()).isEqualTo(DocumentLifecycleStatus.ACTIVE);
