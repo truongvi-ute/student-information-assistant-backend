@@ -11,6 +11,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import org.bson.Document;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -448,6 +449,16 @@ class ChatConcurrencyIntegrationTest {
         assertThat(created.created()).isTrue();
         assertThat(created.message().messageType()).isEqualTo("FORWARDED_AI");
 
+        Document stored = mongoTemplate.getCollection("messages")
+                .find(new Document("_id", created.message().messageId())).first();
+        assertThat(stored).isNotNull();
+        assertThat(stored.get("forwarded_context", Document.class)).isEqualTo(new Document()
+                .append("source_conversation_id", aiConv.getId())
+                .append("source_question_message_id", question.getId())
+                .append("source_ai_message_id", answer.getId())
+                .append("question", question.getContent())
+                .append("answer", answer.getContent()));
+
         aiConv.softDelete();
         conversationRepository.save(aiConv);
         question.deleteMessage();
@@ -468,8 +479,47 @@ class ChatConcurrencyIntegrationTest {
         chatService.recallMessage(studentId, created.message().messageId());
         assertThat(chatService.getHistory(advisorId1, studentId, 0, 10).messages()).isEmpty();
         UserMessage persistedAfterRecall = (UserMessage) messageRepository.findById(created.message().messageId()).orElseThrow();
-        assertThat(persistedAfterRecall.getForwardedContext()).isNull();
+        assertThat(persistedAfterRecall.getSourceConversationId()).isNull();
+        assertThat(persistedAfterRecall.getSourceQuestionMessageId()).isNull();
+        assertThat(persistedAfterRecall.getSourceAiMessageId()).isNull();
+        assertThat(persistedAfterRecall.getForwardedQuestion()).isNull();
+        assertThat(persistedAfterRecall.getForwardedAnswer()).isNull();
         assertThat(persistedAfterRecall.getContent()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("MongoDB thật: đọc bản sao chuyển tiếp cũ và tin thường không có ngữ cảnh")
+    void forwardAiMessage_RealMongo_ReadsLegacySnapshotAndPlainMessage() {
+        DirectConversation conv = conversationRepository.insert(new DirectConversation(studentId, advisorId1));
+        UserMessage plain = messageRepository.insert(
+                new UserMessage(conv.getId(), studentId, AccountRole.STUDENT, "Em chào thầy")
+        );
+        UserMessage legacy = messageRepository.insert(
+                new UserMessage(conv.getId(), studentId, AccountRole.STUDENT, "Nhờ thầy xác nhận", "legacy-forward")
+        );
+        Document context = new Document("source_conversation_id", "deleted-ai-conversation")
+                .append("source_question_message_id", "old-question")
+                .append("source_ai_message_id", "old-answer")
+                .append("question", "Điều kiện xét tốt nghiệp?")
+                .append("answer", "Sinh viên cần tích lũy đủ tín chỉ.");
+        mongoTemplate.getCollection("messages").updateOne(
+                new Document("_id", legacy.getId()),
+                new Document("$set", new Document("message_type", "FORWARDED_AI").append("forwarded_context", context))
+        );
+
+        var history = chatService.getHistory(advisorId1, studentId, 0, 10).messages();
+        var oldForward = history.stream().filter(message -> message.messageId().equals(legacy.getId())).findFirst().orElseThrow();
+        assertThat(oldForward.forwardedContext().sourceConversationId()).isEqualTo("deleted-ai-conversation");
+        assertThat(oldForward.forwardedContext().sourceQuestionMessageId()).isEqualTo("old-question");
+        assertThat(oldForward.forwardedContext().sourceAiMessageId()).isEqualTo("old-answer");
+        assertThat(oldForward.forwardedContext().question()).isEqualTo(context.getString("question"));
+        assertThat(oldForward.forwardedContext().answer()).isEqualTo(context.getString("answer"));
+        assertThat(history.stream().filter(message -> message.messageId().equals(plain.getId())).findFirst().orElseThrow()
+                .forwardedContext()).isNull();
+
+        chatService.recallMessage(studentId, legacy.getId());
+        Document recalled = mongoTemplate.getCollection("messages").find(new Document("_id", legacy.getId())).first();
+        assertThat(recalled).doesNotContainKey("forwarded_context");
     }
 
     @Test

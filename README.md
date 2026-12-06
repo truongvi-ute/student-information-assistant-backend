@@ -242,6 +242,12 @@ Response thanh cong:
 
 Loi thuong gap: reset token sai/het han, password khong dung policy, confirm password khong khop, hoac password moi trung password hien tai. Password moi can tu 6 den 72 ky tu va co it nhat 1 chu cai, 1 chu so.
 
+## Ngữ cảnh chuyển tiếp AI
+
+`UserMessage` lưu trực tiếp mã hội thoại nguồn, mã câu hỏi, mã câu trả lời AI và bản sao nội dung hỏi–đáp để đáp ứng UC08/QĐ08. Xóa nguồn AI không làm mất nội dung đã chuyển tiếp; thu hồi tin chuyển tiếp sẽ xóa cả bản sao này.
+
+Các thuộc tính dùng `@Field("forwarded_context.…")` để giữ nguyên cấu trúc lồng trong MongoDB. Không cần lớp entity `ForwardedAiContext`, collection riêng hoặc migration dữ liệu. API vẫn trả `forwardedContext` qua `ForwardedAiContextResponse` để giữ tương thích Frontend. Test `ChatConcurrencyIntegrationTest` kiểm tra cấu trúc ghi mới, đọc dữ liệu cũ và thu hồi trên MongoDB thật.
+
 ## Change Password API
 
 Endpoint nay yeu cau dang nhap bang access token. Tai khoan co `mustChangePassword: true` (duoc tra ve trong response dang nhap) cung dung endpoint nay va cung cap mat khau hien tai.

@@ -27,7 +27,6 @@ import vn.hcmute.edu.sia.entity.AdvisorProfile;
 import vn.hcmute.edu.sia.entity.ChatConversation;
 import vn.hcmute.edu.sia.entity.ChatMessage;
 import vn.hcmute.edu.sia.entity.DirectConversation;
-import vn.hcmute.edu.sia.entity.ForwardedAiContext;
 import vn.hcmute.edu.sia.entity.UserMessage;
 import vn.hcmute.edu.sia.enums.AccountAccessStatus;
 import vn.hcmute.edu.sia.enums.AccountRole;
@@ -785,18 +784,15 @@ public class ChatServiceImpl implements ChatService {
         DirectConversation conv = existingConvOpt
                 .orElseGet(() -> getOrCreateConversation(student, advisor));
 
-        ForwardedAiContext context = new ForwardedAiContext(
-                aiConv.getId(),
-                questionMsg.getId(),
-                aiMessage.getId(),
-                questionMsg.getContent(),
-                aiMessage.getContent()
-        );
         UserMessage forwarded = UserMessage.forwardedAi(
                 conv.getId(),
                 studentId,
                 note,
-                context,
+                aiConv.getId(),
+                questionMsg.getId(),
+                aiMessage.getId(),
+                questionMsg.getContent(),
+                aiMessage.getContent(),
                 normalizedClientId
         );
 
@@ -839,8 +835,7 @@ public class ChatServiceImpl implements ChatService {
             );
         }
         if (!UserMessage.MESSAGE_TYPE_FORWARDED_AI.equals(existing.getMessageType())
-                || existing.getForwardedContext() == null
-                || !requestedSourceAiMessageId.equals(existing.getForwardedContext().getSourceAiMessageId())) {
+                || !requestedSourceAiMessageId.equals(existing.getSourceAiMessageId())) {
             throw new ResponseStatusException(
                     HttpStatus.CONFLICT,
                     "Client message ID conflicts with another message"
@@ -1113,7 +1108,7 @@ public class ChatServiceImpl implements ChatService {
                 recipientId,
                 message.getContent(),
                 message.getMessageType(),
-                ForwardedAiContextResponse.from(message.getForwardedContext()),
+                ForwardedAiContextResponse.from(message),
                 message.getCreatedAt()
         );
     }
@@ -1140,7 +1135,7 @@ public class ChatServiceImpl implements ChatService {
                 recipientId.toString(),
                 saved.getContent(),
                 saved.getMessageType(),
-                ForwardedAiContextResponse.from(saved.getForwardedContext()),
+                ForwardedAiContextResponse.from(saved),
                 saved.getCreatedAt()
         );
     }

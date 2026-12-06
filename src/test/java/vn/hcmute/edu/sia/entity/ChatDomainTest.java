@@ -181,22 +181,33 @@ class ChatDomainTest {
         AIMessage linkedAi = new AIMessage("ai-conv-1", "Trả lời AI", List.of(), "gemini", "  q-1  ");
         assertThat(linkedAi.getReplyToMessageId()).isEqualTo("q-1");
 
-        ForwardedAiContext ctx = new ForwardedAiContext("ai-conv-1", "q-1", linkedAi.getId(), "Hỏi?", "Trả lời AI");
         UUID studentId = UUID.randomUUID();
-        UserMessage defaultNote = UserMessage.forwardedAi("conv-1", studentId, "   ", ctx, "fwd-1");
+        UserMessage defaultNote = UserMessage.forwardedAi(
+                "conv-1", studentId, "   ", "ai-conv-1", "q-1", linkedAi.getId(), "Hỏi?", "Trả lời AI", "fwd-1"
+        );
         assertThat(defaultNote.getContent()).isEqualTo(UserMessage.DEFAULT_FORWARD_CONTENT);
         assertThat(defaultNote.getMessageType()).isEqualTo(UserMessage.MESSAGE_TYPE_FORWARDED_AI);
-        assertThat(defaultNote.getForwardedContext()).isSameAs(ctx);
+        assertThat(defaultNote.getSourceConversationId()).isEqualTo("ai-conv-1");
+        assertThat(defaultNote.getSourceQuestionMessageId()).isEqualTo("q-1");
+        assertThat(defaultNote.getSourceAiMessageId()).isEqualTo(linkedAi.getId());
+        assertThat(defaultNote.getForwardedQuestion()).isEqualTo("Hỏi?");
+        assertThat(defaultNote.getForwardedAnswer()).isEqualTo("Trả lời AI");
 
-        UserMessage customNote = UserMessage.forwardedAi("conv-1", studentId, "  Thầy xem giúp em  ", ctx, "fwd-2");
+        UserMessage customNote = UserMessage.forwardedAi(
+                "conv-1", studentId, "  Thầy xem giúp em  ", "ai-conv-1", "q-1", linkedAi.getId(), "Hỏi?", "Trả lời AI", "fwd-2"
+        );
         assertThat(customNote.getContent()).isEqualTo("Thầy xem giúp em");
 
         String tooLong = "x".repeat(501);
-        assertThatThrownBy(() -> UserMessage.forwardedAi("conv-1", studentId, tooLong, ctx, "fwd-3"))
+        assertThatThrownBy(() -> UserMessage.forwardedAi(
+                "conv-1", studentId, tooLong, "ai-conv-1", "q-1", linkedAi.getId(), "Hỏi?", "Trả lời AI", "fwd-3"
+        ))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("500");
 
-        assertThatThrownBy(() -> new ForwardedAiContext("ai-conv-1", " ", "ai-1", "Q", "A"))
+        assertThatThrownBy(() -> UserMessage.forwardedAi(
+                "conv-1", studentId, null, "ai-conv-1", " ", "ai-1", "Q", "A", "fwd-4"
+        ))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 }

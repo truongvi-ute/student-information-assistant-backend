@@ -1,6 +1,6 @@
 package vn.hcmute.edu.sia.dto.response;
 
-import vn.hcmute.edu.sia.entity.ForwardedAiContext;
+import vn.hcmute.edu.sia.entity.UserMessage;
 
 public record ForwardedAiContextResponse(
         String sourceConversationId,
@@ -9,16 +9,16 @@ public record ForwardedAiContextResponse(
         String question,
         String answer
 ) {
-    public static ForwardedAiContextResponse from(ForwardedAiContext context) {
-        if (context == null) {
+    public static ForwardedAiContextResponse from(UserMessage message) {
+        if (message == null || message.getSourceAiMessageId() == null) {
             return null;
         }
         return new ForwardedAiContextResponse(
-                context.getSourceConversationId(),
-                context.getSourceQuestionMessageId(),
-                context.getSourceAiMessageId(),
-                context.getQuestion(),
-                context.getAnswer()
+                message.getSourceConversationId(),
+                message.getSourceQuestionMessageId(),
+                message.getSourceAiMessageId(),
+                message.getForwardedQuestion(),
+                message.getForwardedAnswer()
         );
     }
 }

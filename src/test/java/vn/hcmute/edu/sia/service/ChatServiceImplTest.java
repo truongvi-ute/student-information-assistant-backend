@@ -45,7 +45,6 @@ import vn.hcmute.edu.sia.entity.ChatConversation;
 import vn.hcmute.edu.sia.entity.ChatMessage;
 import vn.hcmute.edu.sia.entity.Department;
 import vn.hcmute.edu.sia.entity.DirectConversation;
-import vn.hcmute.edu.sia.entity.ForwardedAiContext;
 import vn.hcmute.edu.sia.entity.UserMessage;
 import vn.hcmute.edu.sia.enums.AccountAccessStatus;
 import vn.hcmute.edu.sia.enums.AccountRole;
@@ -829,8 +828,9 @@ class ChatServiceImplTest {
                 studentId.toString(), advisorId.toString(), "ADVISOR"
         )).thenReturn(Optional.of(directConv));
 
-        ForwardedAiContext ctx = new ForwardedAiContext("ai-conv-deleted", "q-1", "ai-1", "Hỏi?", "Đáp.");
-        UserMessage existing = UserMessage.forwardedAi(directConv.getId(), studentId, null, ctx, "cid-fwd-retry");
+        UserMessage existing = UserMessage.forwardedAi(
+                directConv.getId(), studentId, null, "ai-conv-deleted", "q-1", "ai-1", "Hỏi?", "Đáp.", "cid-fwd-retry"
+        );
         when(mongoTemplate.findOne(any(Query.class), eq(UserMessage.class))).thenReturn(existing);
 
         ForwardChatMessageResult replayed = chatService.forwardAiMessage(

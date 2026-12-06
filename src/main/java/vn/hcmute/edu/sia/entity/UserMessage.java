@@ -34,8 +34,20 @@ public class UserMessage extends ChatMessage {
     @Field("sender_hidden_at")
     private Instant senderHiddenAt;
 
-    @Field("forwarded_context")
-    private ForwardedAiContext forwardedContext;
+    @Field("forwarded_context.source_conversation_id")
+    private String sourceConversationId;
+
+    @Field("forwarded_context.source_question_message_id")
+    private String sourceQuestionMessageId;
+
+    @Field("forwarded_context.source_ai_message_id")
+    private String sourceAiMessageId;
+
+    @Field("forwarded_context.question")
+    private String forwardedQuestion;
+
+    @Field("forwarded_context.answer")
+    private String forwardedAnswer;
 
     public UserMessage(
             String conversationId,
@@ -88,12 +100,13 @@ public class UserMessage extends ChatMessage {
             String conversationId,
             UUID studentId,
             String note,
-            ForwardedAiContext forwardedContext,
+            String sourceConversationId,
+            String sourceQuestionMessageId,
+            String sourceAiMessageId,
+            String question,
+            String answer,
             String clientMessageId
     ) {
-        if (forwardedContext == null) {
-            throw new IllegalArgumentException("Forwarded AI context must not be null");
-        }
         String normalizedClientMessageId = normalizeClientMessageId(clientMessageId);
         if (normalizedClientMessageId == null) {
             throw new IllegalArgumentException("Client message ID must not be blank");
@@ -120,8 +133,22 @@ public class UserMessage extends ChatMessage {
                 MESSAGE_TYPE_FORWARDED_AI,
                 normalizedClientMessageId
         );
-        message.forwardedContext = forwardedContext;
+        message.sourceConversationId = requireNonBlank(sourceConversationId, "Source conversation ID must not be blank");
+        message.sourceQuestionMessageId = requireNonBlank(
+                sourceQuestionMessageId,
+                "Source question message ID must not be blank"
+        );
+        message.sourceAiMessageId = requireNonBlank(sourceAiMessageId, "Source AI message ID must not be blank");
+        message.forwardedQuestion = requireNonBlank(question, "Forwarded question must not be blank");
+        message.forwardedAnswer = requireNonBlank(answer, "Forwarded answer must not be blank");
         return message;
+    }
+
+    private static String requireNonBlank(String value, String message) {
+        if (value == null || value.isBlank()) {
+            throw new IllegalArgumentException(message);
+        }
+        return value.strip();
     }
 
     public boolean isOwnedBy(UUID userId) {
