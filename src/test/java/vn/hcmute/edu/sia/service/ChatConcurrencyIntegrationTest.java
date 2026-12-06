@@ -24,9 +24,11 @@ import org.springframework.data.mongodb.core.index.MongoPersistentEntityIndexRes
 import org.springframework.data.mongodb.core.mapping.MongoMappingContext;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.http.HttpStatus;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.messaging.support.ExecutorSubscribableChannel;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.web.server.ResponseStatusException;
 import vn.hcmute.edu.sia.dto.request.ForwardAiMessageRequest;
 import vn.hcmute.edu.sia.dto.request.MarkChatReadRequest;
 import vn.hcmute.edu.sia.dto.request.SendChatMessageRequest;
@@ -468,6 +470,42 @@ class ChatConcurrencyIntegrationTest {
         UserMessage persistedAfterRecall = (UserMessage) messageRepository.findById(created.message().messageId()).orElseThrow();
         assertThat(persistedAfterRecall.getForwardedContext()).isNull();
         assertThat(persistedAfterRecall.getContent()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("MongoDB thật: gửi lại mã chuyển tiếp đã xóa một phía không trả nội dung hoặc tạo thêm tin")
+    void forwardAiMessage_RealMongo_RetryAfterHideRejectsReplay() {
+        AIConversation aiConv = conversationRepository.insert(new AIConversation(studentId, "Học phí", null));
+        UserMessage question = new UserMessage(aiConv.getId(), studentId, AccountRole.STUDENT, "Hạn đóng học phí?");
+        AIMessage answer = new AIMessage(aiConv.getId(), "Hạn đóng là trước ngày 15.", List.of(), null, question.getId());
+        messageRepository.saveAll(List.of(question, answer));
+
+        ForwardAiMessageRequest request = new ForwardAiMessageRequest(
+                advisorId1, answer.getId(), "Em nhờ thầy xác nhận", "fwd-mongo-hidden"
+        );
+        var sent = chatService.forwardAiMessage(studentId, request).message();
+        chatService.hideMessageForMe(studentId, sent.messageId());
+        assertThat(chatService.getHistory(studentId, advisorId1, 0, 10).messages()).isEmpty();
+        messagingTemplate.sent.clear();
+
+        assertThatThrownBy(() -> chatService.forwardAiMessage(studentId, request))
+                .isInstanceOfSatisfying(ResponseStatusException.class, exception -> {
+                    assertThat(exception.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+                    assertThat(exception.getReason()).isEqualTo("Forwarded message is hidden for the sender");
+                });
+
+        assertThat(messagingTemplate.sent).isEmpty();
+        assertThat(chatService.getHistory(studentId, advisorId1, 0, 10).messages()).isEmpty();
+        assertThat(chatService.getHistory(advisorId1, studentId, 0, 10).messages())
+                .singleElement()
+                .satisfies(message -> {
+                    assertThat(message.messageId()).isEqualTo(sent.messageId());
+                    assertThat(message.forwardedContext()).isEqualTo(sent.forwardedContext());
+                });
+        assertThat(mongoTemplate.count(
+                new Query(Criteria.where("conversation_id").is(sent.conversationId())),
+                ChatMessage.class
+        )).isEqualTo(1L);
     }
 
     private void ensureEntityIndexes() {

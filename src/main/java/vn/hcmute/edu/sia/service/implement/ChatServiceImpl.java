@@ -846,6 +846,9 @@ public class ChatServiceImpl implements ChatService {
                     "Client message ID conflicts with another message"
             );
         }
+        if (existing.isHiddenForSender()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Forwarded message is hidden for the sender");
+        }
         handleExistingDirectRetry(conversationId, existing, student, advisor, true);
         return ForwardChatMessageResult.replayed(
                 toChatMessageResponse(existing, conversationId, student.getId(), advisor.getId())
