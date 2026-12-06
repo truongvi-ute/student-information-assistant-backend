@@ -2,6 +2,8 @@ package vn.hcmute.edu.sia.service;
 
 import java.util.List;
 import java.util.UUID;
+import vn.hcmute.edu.sia.dto.internal.ForwardChatMessageResult;
+import vn.hcmute.edu.sia.dto.request.ForwardAiMessageRequest;
 import vn.hcmute.edu.sia.dto.request.MarkChatReadRequest;
 import vn.hcmute.edu.sia.dto.request.SendChatMessageRequest;
 import vn.hcmute.edu.sia.dto.response.ChatContactResponse;
@@ -20,6 +22,12 @@ public interface ChatService {
     List<ChatConversationResponse> getConversations(UUID currentUserId);
 
     MarkChatReadResponse markConversationAsRead(UUID currentUserId, MarkChatReadRequest request);
+
+    void hideMessageForMe(UUID actorId, String messageId);
+
+    void recallMessage(UUID actorId, String messageId);
+
+    ForwardChatMessageResult forwardAiMessage(UUID studentId, ForwardAiMessageRequest request);
 
     List<DepartmentResponse> getDepartments();
 }

@@ -178,7 +178,8 @@ public class AiChatbotServiceImpl implements AiChatbotService {
                 conversation.getId(),
                 aiResponse.answer(),
                 citations,
-                null
+                null,
+                studentMessage.getId()
         );
 
         messageRepository.saveAll(List.of(studentMessage, aiMessage));
@@ -562,12 +563,17 @@ public class AiChatbotServiceImpl implements AiChatbotService {
             default -> List.of();
         };
 
+        String replyToMessageId = (message instanceof AIMessage aiMessage)
+                ? aiMessage.getReplyToMessageId()
+                : null;
+
         return new AiMessageResponse(
                 message.getId(),
                 message.getSenderType(),
                 message.getContent(),
                 citations,
-                message.getCreatedAt()
+                message.getCreatedAt(),
+                replyToMessageId
         );
     }
 

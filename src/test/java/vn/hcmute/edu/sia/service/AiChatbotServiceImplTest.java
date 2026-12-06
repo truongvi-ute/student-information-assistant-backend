@@ -193,6 +193,7 @@ class AiChatbotServiceImplTest {
 
         assertThat(savedUserMsg.getSenderUserId()).isEqualTo(studentId.toString());
         assertThat(savedAiMsg.getSenderType()).isEqualTo(MessageSenderType.AI);
+        assertThat(savedAiMsg.getReplyToMessageId()).isEqualTo(savedUserMsg.getId());
         assertThat(savedAiMsg.getCitations()).hasSize(1);
         assertThat(savedAiMsg.getCitations().getFirst().getDocumentId()).isEqualTo(documentId.toString());
         assertThat(savedAiMsg.getCitations().getFirst().getSourceTitle()).isEqualTo("Quy chế học vụ 2026");
@@ -201,6 +202,7 @@ class AiChatbotServiceImplTest {
         assertThat(turn.title()).isEqualTo("Điều kiện nhận học bổng KKHT là gì?");
         assertThat(turn.studentMessage().senderType()).isEqualTo(MessageSenderType.STUDENT);
         assertThat(turn.aiMessage().senderType()).isEqualTo(MessageSenderType.AI);
+        assertThat(turn.aiMessage().replyToMessageId()).isEqualTo(savedUserMsg.getId());
         assertThat(turn.aiMessage().citations()).hasSize(1);
         assertThat(turn.aiMessage().citations().getFirst().documentId()).isEqualTo(documentId);
         assertThat(turn.aiMessage().citations().getFirst().sourceTitle()).isEqualTo("Quy chế học vụ 2026");

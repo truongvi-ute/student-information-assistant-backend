@@ -63,6 +63,16 @@ public abstract class ChatMessage {
             String content,
             int maxContentLength
     ) {
+        this(conversationId, senderType, content, maxContentLength, "TEXT");
+    }
+
+    protected ChatMessage(
+            String conversationId,
+            MessageSenderType senderType,
+            String content,
+            int maxContentLength,
+            String messageType
+    ) {
         if (conversationId == null || conversationId.isBlank()) {
             throw new IllegalArgumentException("Conversation ID must not be blank");
         }
@@ -86,9 +96,13 @@ public abstract class ChatMessage {
         this.conversationId = conversationId.strip();
         this.senderType = senderType;
         this.content = normalizedContent;
-        this.messageType = "TEXT";
+        this.messageType = (messageType == null || messageType.isBlank()) ? "TEXT" : messageType.strip();
         this.createdAt = now;
         this.updatedAt = now;
+    }
+
+    public boolean isDeleted() {
+        return this.deletedAt != null;
     }
 
     public void deleteMessage() {

@@ -1,9 +1,11 @@
 package vn.hcmute.edu.sia.entity;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 import vn.hcmute.edu.sia.enums.AccountRole;
 import vn.hcmute.edu.sia.enums.MessageSenderType;
 
@@ -78,6 +80,11 @@ class ChatDomainTest {
         assertThat(studentMsg.getSenderUserId()).isEqualTo(studentId.toString());
         assertThat(studentMsg.getSenderType()).isEqualTo(MessageSenderType.STUDENT);
         assertThat(studentMsg.getContent()).isEqualTo("Em chào thầy ạ");
+        assertThat(studentMsg.getMessageType()).isEqualTo("TEXT");
+        assertThat(studentMsg.isOwnedBy(studentId)).isTrue();
+        assertThat(studentMsg.isOwnedBy(advisorId)).isFalse();
+        assertThat(studentMsg.isHiddenForSender()).isFalse();
+        assertThat(studentMsg.isRecalled()).isFalse();
         assertThat(advisorMsg.getSenderType()).isEqualTo(MessageSenderType.ADVISOR);
     }
 
@@ -152,5 +159,55 @@ class ChatDomainTest {
         assertThatThrownBy(() -> new Citation(null, "doc.pdf", 0, "c0", "snippet", 0.8))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Page number must be positive");
+    }
+
+    @Test
+    @DisplayName("isWithinRecallWindow cho phép thu hồi đến đúng 120.000 giây và từ chối sau đó")
+    void isWithinRecallWindow_Boundaries_ValidatedCorrectly() {
+        DirectConversation conv = new DirectConversation(UUID.randomUUID(), UUID.randomUUID());
+        UserMessage msg = new UserMessage(conv.getId(), UUID.randomUUID(), AccountRole.STUDENT, "Hello");
+        Instant createdAt = Instant.parse("2026-12-03T10:00:00.000Z");
+        ReflectionTestUtils.setField(msg, "createdAt", createdAt);
+
+        assertThat(msg.isWithinRecallWindow(createdAt.plusSeconds(119).plusMillis(999))).isTrue();
+        assertThat(msg.isWithinRecallWindow(createdAt.plusSeconds(120))).isTrue();
+        assertThat(msg.isWithinRecallWindow(createdAt.plusSeconds(120).plusMillis(1))).isFalse();
+        assertThat(msg.isWithinRecallWindow(null)).isFalse();
+    }
+
+    @Test
+    @DisplayName("Tạo AIMessage có replyToMessageId và UserMessage.forwardedAi theo ràng buộc note <= 500")
+    void forwardedAiContextAndFactory_Validation() {
+        AIMessage linkedAi = new AIMessage("ai-conv-1", "Trả lời AI", List.of(), "gemini", "  q-1  ");
+        assertThat(linkedAi.getReplyToMessageId()).isEqualTo("q-1");
+
+        UUID studentId = UUID.randomUUID();
+        UserMessage defaultNote = UserMessage.forwardedAi(
+                "conv-1", studentId, "   ", "ai-conv-1", "q-1", linkedAi.getId(), "Hỏi?", "Trả lời AI", "fwd-1"
+        );
+        assertThat(defaultNote.getContent()).isEqualTo(UserMessage.DEFAULT_FORWARD_CONTENT);
+        assertThat(defaultNote.getMessageType()).isEqualTo(UserMessage.MESSAGE_TYPE_FORWARDED_AI);
+        assertThat(defaultNote.getSourceConversationId()).isEqualTo("ai-conv-1");
+        assertThat(defaultNote.getSourceQuestionMessageId()).isEqualTo("q-1");
+        assertThat(defaultNote.getSourceAiMessageId()).isEqualTo(linkedAi.getId());
+        assertThat(defaultNote.getForwardedQuestion()).isEqualTo("Hỏi?");
+        assertThat(defaultNote.getForwardedAnswer()).isEqualTo("Trả lời AI");
+
+        UserMessage customNote = UserMessage.forwardedAi(
+                "conv-1", studentId, "  Thầy xem giúp em  ", "ai-conv-1", "q-1", linkedAi.getId(), "Hỏi?", "Trả lời AI", "fwd-2"
+        );
+        assertThat(customNote.getContent()).isEqualTo("Thầy xem giúp em");
+
+        String tooLong = "x".repeat(501);
+        assertThatThrownBy(() -> UserMessage.forwardedAi(
+                "conv-1", studentId, tooLong, "ai-conv-1", "q-1", linkedAi.getId(), "Hỏi?", "Trả lời AI", "fwd-3"
+        ))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("500");
+
+        assertThatThrownBy(() -> UserMessage.forwardedAi(
+                "conv-1", studentId, null, "ai-conv-1", " ", "ai-1", "Q", "A", "fwd-4"
+        ))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 }
