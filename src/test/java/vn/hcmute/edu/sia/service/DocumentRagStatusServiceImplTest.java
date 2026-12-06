@@ -74,9 +74,10 @@ class DocumentRagStatusServiceImplTest {
     @Test
     void markReadyTransitionsProcessingDocumentToActiveAndReady() {
         document.startRagProcessing();
+        assertThat(document.getRagAttemptId()).isNotNull();
         when(documentRepository.findByIdForUpdate(documentId)).thenReturn(Optional.of(document));
 
-        service.markReady(documentId);
+        service.markReady(documentId, document.getRagAttemptId());
 
         assertThat(document.getLifecycleStatus()).isEqualTo(DocumentLifecycleStatus.ACTIVE);
         assertThat(document.getRagStatus()).isEqualTo(RagStatus.READY);
@@ -85,11 +86,14 @@ class DocumentRagStatusServiceImplTest {
     @Test
     void retryIgnoresCallbacksFromThePreviousAttempt() {
         document.startRagProcessing();
+        UUID initialAttempt = document.getRagAttemptId();
         document.failRagIndexing();
         UUID attempt = document.retryRagProcessing();
+        assertThat(attempt).isNotNull().isNotEqualTo(initialAttempt);
         when(documentRepository.findByIdForUpdate(documentId)).thenReturn(Optional.of(document));
 
         service.markReady(documentId);
+        service.markReady(documentId, initialAttempt);
         service.markFailed(documentId, UUID.randomUUID());
         assertThat(document.getRagStatus()).isEqualTo(RagStatus.PROCESSING);
 
