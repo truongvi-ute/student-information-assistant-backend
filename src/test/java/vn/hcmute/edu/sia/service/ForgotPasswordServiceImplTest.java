@@ -143,6 +143,21 @@ class ForgotPasswordServiceImplTest {
         verify(otpService).invalidateOtp("advisor@hcmute.edu.vn", OtpPurpose.FORGOT_PASSWORD);
     }
 
+    @Test
+    void resetPassword_AccountBlockedAfterOtp_RejectsReset() throws Exception {
+        Account account = new Account("Student", "student@example.com", "old-hash",
+                AccountRole.STUDENT, AccountAccessStatus.BLOCKED, false);
+        when(passwordResetTokenRepository.findEmailByToken(sha256Hex("reset-token")))
+                .thenReturn(Optional.of(account.getEmail()));
+        when(accountRepository.findByEmail(account.getEmail())).thenReturn(Optional.of(account));
+
+        assertThrows(IllegalArgumentException.class, () -> forgotPasswordService.resetPassword(
+                new ResetPasswordRequest("reset-token", "NewPass123", "NewPass123")
+        ));
+        verify(accountRepository, never()).save(any());
+        assertEquals("old-hash", account.getPasswordHash());
+    }
+
     private static String sha256Hex(String value) throws Exception {
         byte[] digest = MessageDigest.getInstance("SHA-256")
                 .digest(value.getBytes(StandardCharsets.UTF_8));
