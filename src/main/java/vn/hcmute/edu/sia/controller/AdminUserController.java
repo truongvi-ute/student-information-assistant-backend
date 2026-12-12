@@ -64,8 +64,15 @@ public class AdminUserController {
     public AdminUserResponse updateStatus(
             @AuthenticationPrincipal AccountPrincipal principal,
             @PathVariable UUID id,
+            @RequestParam(defaultValue = "false") boolean retryRevocation,
             @Valid @RequestBody UpdateAccountStatusRequest request
     ) {
+        if (retryRevocation) {
+            if (request.status() != AccountAccessStatus.BLOCKED) {
+                throw new IllegalArgumentException("Session revocation requires BLOCKED status.");
+            }
+            return adminUserService.revokeBlockedSessions(id);
+        }
         return adminUserService.updateStatus(principal.getAccountId(), id, request.status());
     }
 }

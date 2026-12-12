@@ -60,6 +60,7 @@ import static org.hamcrest.Matchers.hasItem;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -141,6 +142,10 @@ class AdminUserIntegrationTest {
                     .andExpect(status().isForbidden());
             updateStatus(target, "BLOCKED", 403);
             updateStatus(target, "ACTIVE", 403);
+            mvc.perform(patch(USERS + "/{id}/status", target.getId()).header("Authorization", authorization)
+                            .param("retryRevocation", "true")
+                            .contentType("application/json").content("{\"status\":\"BLOCKED\"}"))
+                    .andExpect(status().isForbidden());
             assertThat(accounts.findById(target.getId()).orElseThrow().isActive()).isTrue();
             assertThat(auditCount(target, "BLOCK_USER")).isZero();
         }
@@ -403,10 +408,36 @@ class AdminUserIntegrationTest {
         updateStatus(advisor, "BLOCKED", 503);
         assertThat(accounts.findById(id).orElseThrow().isActive()).isFalse();
         verify(tokens).revokeAll(id);
-        updateStatus(advisor, "BLOCKED", 200);
+        mvc.perform(patch(USERS + "/{id}/status", id).header("Authorization", authorization)
+                        .param("retryRevocation", "true")
+                        .contentType("application/json").content("{\"status\":\"ACTIVE\"}"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(patch(USERS + "/{id}/status", id).header("Authorization", authorization)
+                        .param("retryRevocation", "true")
+                        .contentType("application/json").content("{\"status\":\"BLOCKED\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("BLOCKED"));
+        verify(chatSessions, times(2)).closeAll(id);
+        verify(tokens, times(2)).revokeAll(id);
         assertThat(auditCount(advisor, "BLOCK_USER")).isOne();
         updateStatus(advisor, "ACTIVE", 200);
         assertThat(accounts.findById(id).orElseThrow().isActive()).isTrue();
+    }
+
+    @Test
+    void retryRevocationDoesNotBlockAnAccountThatWasReopened() throws Exception {
+        Account advisor = createAccount(AccountRole.ADVISOR);
+        updateStatus(advisor, "BLOCKED", 200);
+        updateStatus(advisor, "ACTIVE", 200);
+        var newTokens = tokens.issue(accounts.findById(advisor.getId()).orElseThrow());
+
+        mvc.perform(patch(USERS + "/{id}/status", advisor.getId()).header("Authorization", authorization)
+                        .param("retryRevocation", "true")
+                        .contentType("application/json").content("{\"status\":\"BLOCKED\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("ACTIVE"));
+        assertThat(tokens.refresh(newTokens.refreshToken()).accessToken()).isNotBlank();
+        assertThat(auditCount(advisor, "BLOCK_USER")).isOne();
     }
 
     @Test

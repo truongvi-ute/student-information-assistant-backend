@@ -113,12 +113,18 @@ public class AdminUserServiceImpl implements AdminUserService {
             return user;
         }
 
-        // Kiểm tra lại sau commit và giữ khóa dòng đến khi dọn xong phiên cũ.
+        return revokeBlockedSessions(id);
+    }
+
+    @Override
+    public AdminUserResponse revokeBlockedSessions(UUID id) {
+        // Giữ khóa dòng khi dọn phiên, tránh khóa lại tài khoản đã được mở.
         return transaction.execute(tx -> {
-            if (accountRepository.findByIdAndAccessStatus(id, AccountAccessStatus.BLOCKED).isEmpty()) {
-                return getUser(id);
+            boolean blocked = accountRepository.findByIdAndAccessStatus(id, AccountAccessStatus.BLOCKED).isPresent();
+            AdminUserResponse user = getUser(id);
+            if (blocked) {
+                closeSessions(id);
             }
-            closeSessions(id);
             return user;
         });
     }
