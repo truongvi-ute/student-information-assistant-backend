@@ -230,6 +230,20 @@ class AdminUserIntegrationTest {
     }
 
     @Test
+    void checksUtf8BytesBeforeEncodingTemporaryPassword() throws Exception {
+        String email = UUID.randomUUID() + "@example.com";
+        mvc.perform(post(USERS + "/advisors").header("Authorization", authorization)
+                        .contentType("application/json").content(advisorBody(email).replace("Demo1234", "Đ".repeat(36) + "1")))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("Password must not exceed 72 UTF-8 bytes."));
+        assertThat(accounts.existsByEmail(email)).isFalse();
+
+        String password = "Đ".repeat(35) + "12";
+        createAdvisor(advisorBody(email).replace("Demo1234", password), 201);
+        login(email, password, true);
+    }
+
+    @Test
     void rejectsInvalidInputAndExistingEmail() throws Exception {
         String email = UUID.randomUUID() + "@example.com";
         createAdvisor(advisorBody(admin.getEmail()), 409);
