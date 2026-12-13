@@ -251,11 +251,9 @@ Loi thuong gap: reset token sai/het han, password khong dung policy, confirm pas
 | `POST /api/document-requests/documents/{id}` | Tư vấn viên sở hữu bản nháp gửi yêu cầu ADD | `201` trả mã yêu cầu |
 | `POST /api/document-requests/{requestId}/approve` | Quản trị viên duyệt ADD đang chờ | `204` chuyển tài liệu sang `DRAFT / PROCESSING` |
 
-Backend bỏ khoảng trắng hai đầu mô tả trước khi lưu. Mô tả phải có từ 1 đến 2.000 ký tự Unicode. Thiếu trường, giá trị null, chuỗi trống hoặc vượt giới hạn đều trả `400`. Backend kiểm tra lại mô tả khi gửi và duyệt ADD. Nếu yêu cầu cũ thiếu mô tả, yêu cầu vẫn ở trạng thái `PENDING`. Quản trị viên có thể gọi `POST /api/document-requests/{requestId}/reject` với `{"reason":"Thiếu mô tả"}` để chủ sở hữu bổ sung và gửi lại. Tài liệu đã duyệt vẫn được tiếp tục xử lý hoặc thử lại RAG.
+Trường `description` bắt buộc và có độ dài từ 1 đến 2.000 ký tự Unicode sau khi bỏ khoảng trắng hai đầu. Nếu mô tả không hợp lệ, cả bốn API trên đều trả `400`. Khi đó, yêu cầu `ADD` đang chờ duyệt vẫn giữ trạng thái `PENDING`.
 
-Nếu SHA-256 của tệp trùng với bất kỳ tài liệu `DRAFT` hoặc `ACTIVE` nào, API upload trả `409` với `code` là `DOCUMENT_DUPLICATE`. Phản hồi không chứa thông tin về bản trùng. Nếu tất cả bản trùng đã `ARCHIVED`, lần tải lên tạo bản nháp mới.
-
-Các lượt upload cùng checksum dùng chung khóa giao dịch PostgreSQL trước khi kiểm tra trùng ở mức cô lập `READ COMMITTED`. Luồng ghi mới phải dùng cùng quy tắc khóa. Không cần migration hoặc thay đổi dữ liệu cũ.
+API tải lên trả `409` với `code` là `DOCUMENT_DUPLICATE` nếu SHA-256 của tệp trùng với tài liệu `DRAFT` hoặc `ACTIVE`. Nếu chỉ trùng với tài liệu `ARCHIVED`, hệ thống tạo bản nháp mới.
 
 ## Ngữ cảnh chuyển tiếp AI
 
