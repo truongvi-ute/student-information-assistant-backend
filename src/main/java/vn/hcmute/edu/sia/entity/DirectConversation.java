@@ -24,6 +24,23 @@ public class DirectConversation extends ChatConversation {
     @Field("advisor_last_read_at")
     private Instant advisorLastReadAt;
 
+    @Field("student_cleared_at")
+    private Instant studentClearedAt;
+
+    @Field("advisor_cleared_at")
+    private Instant advisorClearedAt;
+
+    public Instant clearedAtFor(UUID memberId) {
+        if (memberId.toString().equals(getStudentId())) return studentClearedAt;
+        if (memberId.toString().equals(advisorId)) return advisorClearedAt;
+        throw new IllegalArgumentException("Account is not a conversation member");
+    }
+
+    public boolean isClearedFor(UUID memberId, Instant createdAt) {
+        Instant clearedAt = clearedAtFor(memberId);
+        return clearedAt != null && (createdAt == null || !createdAt.isAfter(clearedAt));
+    }
+
     public DirectConversation(UUID studentId, UUID advisorId) {
         super(studentId, "ADVISOR");
         if (advisorId == null) {
