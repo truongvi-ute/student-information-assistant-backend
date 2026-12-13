@@ -344,7 +344,7 @@ class DocumentRagRequestPostgresIntegrationTest {
     }
 
     @Test
-    void duplicateIsBlockedUntilAllMatchingDocumentsAreArchived() throws IOException {
+    void duplicateIsBlockedEvenWhenAllMatchingDocumentsAreArchived() throws IOException {
         Document old = createActiveDocument("Original", null, true);
         Document another = createActiveDocument("Another copy", null, true);
         var file = pdf("next.pdf");
@@ -361,12 +361,27 @@ class DocumentRagRequestPostgresIntegrationTest {
 
         another.archive();
         documentRepository.saveAndFlush(another);
-        var draft = documentService.uploadDocument(otherAdvisor.getId(), upload);
-        assertThat(draft.documentId()).isNotEqualTo(old.getId());
-        assertThat(draft.lifecycleStatus()).isEqualTo(DocumentLifecycleStatus.DRAFT);
-        assertThat(draft.ragStatus()).isEqualTo(RagStatus.NOT_INDEXED);
-        assertThat(documentRepository.findById(old.getId()).orElseThrow().getLifecycleStatus())
-                .isEqualTo(DocumentLifecycleStatus.ARCHIVED);
+        assertThatThrownBy(() -> documentService.uploadDocument(otherAdvisor.getId(), upload))
+                .isInstanceOf(DuplicateDocumentException.class);
+        assertThat(documentRepository.findAll()).hasSize(2)
+                .allMatch(doc -> doc.getLifecycleStatus() == DocumentLifecycleStatus.ARCHIVED);
+        verify(documentStorageService, never()).delete(old.getStoragePath());
+        verify(documentStorageService, never()).delete(another.getStoragePath());
+    }
+
+    @Test
+    void sameContentCanBeUploadedAfterDraftIsPhysicallyDeleted() throws IOException {
+        var file = pdf("guide.pdf");
+        var upload = new UploadDocumentRequest(file, "Guide", "Description", true);
+        when(documentStorageService.store(file, "application/pdf")).thenReturn(storedFile(file, "a".repeat(64)));
+        var draft = documentService.uploadDocument(advisor.getId(), upload);
+        documentService.deleteDraft(advisor.getId(), draft.documentId());
+
+        var replacement = documentService.uploadDocument(otherAdvisor.getId(), upload);
+        assertThat(replacement.documentId()).isNotEqualTo(draft.documentId());
+        assertThat(replacement.lifecycleStatus()).isEqualTo(DocumentLifecycleStatus.DRAFT);
+        assertThat(replacement.ragStatus()).isEqualTo(RagStatus.NOT_INDEXED);
+        assertThat(documentRepository.count()).isOne();
     }
 
     @Test

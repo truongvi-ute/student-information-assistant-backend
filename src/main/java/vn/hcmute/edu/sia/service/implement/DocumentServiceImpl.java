@@ -93,9 +93,7 @@ public class DocumentServiceImpl implements DocumentService {
 
             // Khóa theo nội dung trước khi kiểm tra, kể cả khi chưa có bản ghi để khóa.
             documentRepository.lockUploadChecksum(document.getChecksumSha256());
-            if (documentRepository.existsByChecksumSha256IgnoreCaseAndLifecycleStatusIn(
-                    document.getChecksumSha256(), List.of(DocumentLifecycleStatus.DRAFT, DocumentLifecycleStatus.ACTIVE)
-            )) {
+            if (documentRepository.existsByChecksumSha256IgnoreCase(document.getChecksumSha256())) {
                 throw new DuplicateDocumentException();
             }
             DocumentUploadResponse response = DocumentUploadResponse.from(documentRepository.saveAndFlush(document));
