@@ -248,6 +248,19 @@ Loi thuong gap: reset token sai/het han, password khong dung policy, confirm pas
 
 Các thuộc tính dùng `@Field("forwarded_context.…")` để giữ nguyên cấu trúc lồng trong MongoDB. Không cần lớp entity `ForwardedAiContext`, collection riêng hoặc migration dữ liệu. API vẫn trả `forwardedContext` qua `ForwardedAiContextResponse` để giữ tương thích Frontend. Test `ChatConcurrencyIntegrationTest` kiểm tra cấu trúc ghi mới, đọc dữ liệu cũ và thu hồi trên MongoDB thật.
 
+## Xóa hội thoại tư vấn một phía (UC07)
+
+`DELETE /api/chat/conversations/{conversationId}/for-me` dành cho Sinh viên hoặc Tư vấn viên tham gia hội thoại.
+
+- Lần đầu bỏ qua `expectedClearedAt`. Những lần xóa tiếp theo gửi `?expectedClearedAt=<clearedAt>` theo mốc ISO 8601 của chính người dùng từ `GET /api/chat/conversations` hoặc `GET /api/chat/messages`.
+- Khi thử lại, giữ nguyên tham số của lần gửi ban đầu. Nếu mốc đã thay đổi, Backend trả mốc hiện tại và giữ các tin mới. Mốc vượt quá giá trị đang lưu bị từ chối (`409`).
+- Phản hồi `200` gồm `conversationId`, `partnerId`, `clearedAt`. Khi mốc thay đổi, các phiên của người xóa nhận cùng dữ liệu qua `/user/queue/conversation-cleared`.
+- Chỉ hiển thị tin có `createdAt > clearedAt`, kể cả khi nhận sự kiện hoặc lịch sử đến muộn. Giữ mốc mới nhất của từng hội thoại. Xóa không đánh dấu đã đọc.
+- `POST /api/chat/forwards` trả `201` khi đã lưu tin mới. Nếu Sinh viên vừa xóa hội thoại và tin thuộc phần lịch sử bị ẩn, phản hồi `201` không có nội dung. Tư vấn viên vẫn nhận được tin nếu mốc xóa của họ cho phép.
+- Gửi lại cùng `clientMessageId` trả `200` nếu tin chuyển tiếp còn hiển thị, hoặc `409` nếu tin đã bị ẩn hay thu hồi. Không tự gửi lại với mã tin mới.
+
+MongoDB lưu `student_cleared_at` và `advisor_cleared_at` trên hội thoại hiện có. Thiếu trường nghĩa là người đó chưa xóa. Không cần chuyển đổi dữ liệu cũ.
+
 ## Change Password API
 
 Endpoint nay yeu cau dang nhap bang access token. Tai khoan co `mustChangePassword: true` (duoc tra ve trong response dang nhap) cung dung endpoint nay va cung cap mat khau hien tai.
