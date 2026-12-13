@@ -242,6 +242,19 @@ Response thanh cong:
 
 Loi thuong gap: reset token sai/het han, password khong dung policy, confirm password khong khop, hoac password moi trung password hien tai. Password moi can tu 6 den 72 ky tu va co it nhat 1 chu cai, 1 chu so.
 
+## Tài liệu và xét duyệt (UC09, UC10)
+
+| API | Quyền và dữ liệu gửi lên | Kết quả |
+| --- | --- | --- |
+| `POST /api/documents` | Tư vấn viên gửi multipart gồm `file` (PDF/DOCX tối đa 20 MiB), `title`, `description`, `allowDownload` (mặc định `true`) | `201` tạo bản nháp `DRAFT / NOT_INDEXED` |
+| `PUT /api/documents/{id}/draft` | Tư vấn viên sở hữu bản nháp chưa có yêu cầu chờ duyệt gửi JSON gồm `title`, `description`, `allowDownload` | `204` cập nhật bản nháp |
+| `POST /api/document-requests/documents/{id}` | Tư vấn viên sở hữu bản nháp gửi yêu cầu ADD | `201` trả mã yêu cầu |
+| `POST /api/document-requests/{requestId}/approve` | Quản trị viên duyệt ADD đang chờ | `204` chuyển tài liệu sang `DRAFT / PROCESSING` |
+
+Trường `description` bắt buộc và có độ dài từ 1 đến 2.000 ký tự Unicode sau khi bỏ khoảng trắng hai đầu. Nếu mô tả không hợp lệ, cả bốn API trên đều trả `400`. Khi đó, yêu cầu `ADD` đang chờ duyệt vẫn giữ trạng thái `PENDING`.
+
+API tải lên trả `409` với `code` là `DOCUMENT_DUPLICATE` nếu SHA-256 của tệp trùng với bất kỳ tài liệu nào trong hệ thống, kể cả tài liệu `ARCHIVED`.
+
 ## Ngữ cảnh chuyển tiếp AI
 
 `UserMessage` lưu trực tiếp mã hội thoại nguồn, mã câu hỏi, mã câu trả lời AI và bản sao nội dung hỏi–đáp để đáp ứng UC08/QĐ08. Xóa nguồn AI không làm mất nội dung đã chuyển tiếp; thu hồi tin chuyển tiếp sẽ xóa cả bản sao này.

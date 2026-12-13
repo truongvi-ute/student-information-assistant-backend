@@ -14,6 +14,11 @@ import vn.hcmute.edu.sia.entity.Document;
 
 public interface DocumentRepository extends JpaRepository<Document, UUID> {
 
+    @Query(value = "SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(:checksum, 0))", nativeQuery = true)
+    void lockUploadChecksum(@Param("checksum") String checksum);
+
+    boolean existsByChecksumSha256IgnoreCase(String checksum);
+
     @Query("SELECT d FROM Document d JOIN FETCH d.uploadedBy ORDER BY d.createdAt DESC")
     List<Document> findAllWithUploaderOrderByCreatedAtDesc();
 

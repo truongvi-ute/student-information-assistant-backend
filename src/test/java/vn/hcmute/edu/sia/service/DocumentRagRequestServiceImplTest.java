@@ -89,6 +89,7 @@ class DocumentRagRequestServiceImplTest {
     void createRequestSavesPendingAddWhenNoBlockingRequestExists() {
         prepareAdvisorDocument();
         prepareEligibleDocument();
+        when(document.getDescription()).thenReturn("Quy chế học vụ");
         DocumentRagRequest saved = mock(DocumentRagRequest.class);
         when(saved.getId()).thenReturn(requestId);
         when(requestRepository.save(any(DocumentRagRequest.class))).thenReturn(saved);
@@ -109,6 +110,7 @@ class DocumentRagRequestServiceImplTest {
     void createRequestRejectsExistingPendingOrApprovedRequest() {
         prepareAdvisorDocument();
         prepareEligibleDocument();
+        when(document.getDescription()).thenReturn("Quy chế học vụ");
         when(requestRepository.existsByDocumentAndRequestTypeAndStatusIn(document, DocumentRequestType.ADD,
                 List.of(DocumentRequestStatus.PENDING, DocumentRequestStatus.APPROVED))).thenReturn(true);
 
@@ -225,33 +227,27 @@ class DocumentRagRequestServiceImplTest {
     }
 
     @Test
-    void adminApprovesPendingRequestOmitsBlankDescriptionFromMetadata() {
+    void adminCannotApprovePendingRequestWithBlankDescription() {
         prepareAdmin();
         prepareEligibleDocument();
         when(documentRepository.findByIdForUpdate(documentId)).thenReturn(Optional.of(document));
         when(document.getId()).thenReturn(documentId);
-        when(document.getStoragePath()).thenReturn("documents/" + documentId + ".pdf");
-        when(document.getOriginalFilename()).thenReturn("quy_che.pdf");
-        when(document.getTitle()).thenReturn("Quy chế");
         when(document.getDescription()).thenReturn("   ");
-        when(aiServiceClient.ingestFromStorage(any(AiServiceIngestRequest.class)))
-                .thenReturn(new AiServiceIngestResponse("processing", documentId.toString(), "Accepted"));
 
         DocumentRagRequest request = new DocumentRagRequest(document, advisor);
         when(requestRepository.findByIdForUpdate(requestId)).thenReturn(Optional.of(request));
-        service.approveRequest(adminId, requestId);
-
-        ArgumentCaptor<AiServiceIngestRequest> ingestCaptor = ArgumentCaptor.forClass(AiServiceIngestRequest.class);
-        verify(aiServiceClient).ingestFromStorage(ingestCaptor.capture());
-        assertThat(ingestCaptor.getValue().metadata())
-                .containsOnlyKeys("title")
-                .containsEntry("title", "Quy chế");
+        assertThatThrownBy(() -> service.approveRequest(adminId, requestId))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(request.getStatus()).isEqualTo(DocumentRequestStatus.PENDING);
+        verify(document, never()).startRagProcessing();
+        verify(aiServiceClient, never()).ingestFromStorage(any());
     }
 
     @Test
     void adminApprovesPendingRequestMarksFailedWhenAiServiceFails() {
         prepareAdmin();
         prepareEligibleDocument();
+        when(document.getDescription()).thenReturn("Quy chế học vụ");
         when(documentRepository.findByIdForUpdate(documentId)).thenReturn(Optional.of(document));
         when(document.getId()).thenReturn(documentId);
         when(document.getStoragePath()).thenReturn("documents/" + documentId + ".pdf");
@@ -370,6 +366,7 @@ class DocumentRagRequestServiceImplTest {
     void createRejectsAnyPendingRequest() {
         prepareAdvisorDocument();
         prepareEligibleDocument();
+        when(document.getDescription()).thenReturn("Quy chế học vụ");
         when(requestRepository.existsByDocumentAndStatus(document, DocumentRequestStatus.PENDING)).thenReturn(true);
         assertThatThrownBy(() -> service.createAddRequest(advisorId, documentId))
                 .isInstanceOf(ResponseStatusException.class);

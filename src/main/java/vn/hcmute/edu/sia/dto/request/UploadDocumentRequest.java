@@ -14,6 +14,7 @@ public record UploadDocumentRequest(
         @Size(max = 255, message = "Title must not exceed 255 characters")
         String title,
 
+        @NotBlank(message = "Description must not be blank")
         String description,
 
         Boolean allowDownload

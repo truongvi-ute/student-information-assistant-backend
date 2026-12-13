@@ -27,6 +27,7 @@ import vn.hcmute.edu.sia.enums.DocumentLifecycleStatus;
 import vn.hcmute.edu.sia.enums.DocumentRequestStatus;
 import vn.hcmute.edu.sia.enums.RagStatus;
 import vn.hcmute.edu.sia.exception.DocumentStorageException;
+import vn.hcmute.edu.sia.exception.DuplicateDocumentException;
 import vn.hcmute.edu.sia.repository.AccountRepository;
 import vn.hcmute.edu.sia.repository.DocumentRepository;
 import vn.hcmute.edu.sia.repository.DocumentRagRequestRepository;
@@ -64,6 +65,7 @@ public class DocumentServiceImpl implements DocumentService {
                 request == null ? null : request.file()
         );
 
+        String description = DocumentUploadValidator.requireDescription(request.description());
         StoredDocumentFile storedFile;
         try {
             storedFile = documentStorageService.store(request.file(), mimeType);
@@ -80,7 +82,7 @@ public class DocumentServiceImpl implements DocumentService {
             Document document = new Document(
                     uploader,
                     request.title(),
-                    request.description(),
+                    description,
                     allowDownload,
                     storedFile.originalFilename(),
                     storedFile.storagePath(),
@@ -89,10 +91,25 @@ public class DocumentServiceImpl implements DocumentService {
                     storedFile.checksumSha256()
             );
 
-            Document savedDocument = documentRepository.saveAndFlush(document);
-            return DocumentUploadResponse.from(savedDocument);
+            // Khóa theo nội dung trước khi kiểm tra, kể cả khi chưa có bản ghi để khóa.
+            documentRepository.lockUploadChecksum(document.getChecksumSha256());
+            if (documentRepository.existsByChecksumSha256IgnoreCase(document.getChecksumSha256())) {
+                throw new DuplicateDocumentException();
+            }
+            DocumentUploadResponse response = DocumentUploadResponse.from(documentRepository.saveAndFlush(document));
+            if (TransactionSynchronizationManager.isSynchronizationActive()) {
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void afterCompletion(int status) {
+                        if (status == STATUS_ROLLED_BACK) {
+                            deleteFailedUpload(storedFile);
+                        }
+                    }
+                });
+            }
+            return response;
         } catch (RuntimeException exception) {
-            deleteStoredFileAfterFailure(storedFile, exception);
+            deleteFailedUpload(storedFile);
             throw exception;
         }
     }
@@ -101,7 +118,7 @@ public class DocumentServiceImpl implements DocumentService {
     @Transactional
     public void updateDraft(UUID requesterId, UUID documentId, CreateDocumentUpdateRequest request) {
         Document document = requireEditableDraft(requesterId, documentId);
-        document.updateDraftMetadata(request.getTitle(), request.getDescription(), request.getAllowDownload());
+        document.updateDraftMetadata(request.getTitle(), request.requireDraftDescription(), request.getAllowDownload());
     }
 
     @Override
@@ -296,14 +313,11 @@ public class DocumentServiceImpl implements DocumentService {
                 ));
     }
 
-    private void deleteStoredFileAfterFailure(
-            StoredDocumentFile storedFile,
-            RuntimeException originalException
-    ) {
+    private void deleteFailedUpload(StoredDocumentFile storedFile) {
         try {
             documentStorageService.delete(storedFile.storagePath());
         } catch (IOException | RuntimeException cleanupException) {
-            originalException.addSuppressed(cleanupException);
+            log.warn("Could not delete failed upload: path={}", storedFile.storagePath(), cleanupException);
         }
     }
 }

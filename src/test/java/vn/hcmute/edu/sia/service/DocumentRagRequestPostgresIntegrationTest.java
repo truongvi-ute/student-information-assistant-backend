@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -22,19 +23,28 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.context.WebApplicationContext;
 import org.springframework.web.server.ResponseStatusException;
+import software.amazon.awssdk.services.s3.S3Client;
 import vn.hcmute.edu.sia.dto.internal.AiServiceIngestRequest;
 import vn.hcmute.edu.sia.dto.internal.AiServiceIngestResponse;
+import vn.hcmute.edu.sia.dto.internal.StoredDocumentFile;
 import vn.hcmute.edu.sia.dto.request.CreateDocumentUpdateRequest;
 import vn.hcmute.edu.sia.dto.request.DocumentFolderChangeRequest;
+import vn.hcmute.edu.sia.dto.request.UploadDocumentRequest;
 import vn.hcmute.edu.sia.dto.response.DocumentFolderChangeResponse;
 import vn.hcmute.edu.sia.dto.response.DocumentRagRequestResponse;
 import vn.hcmute.edu.sia.entity.Account;
 import vn.hcmute.edu.sia.entity.Document;
+import vn.hcmute.edu.sia.entity.DocumentRagRequest;
 import vn.hcmute.edu.sia.enums.AccountAccessStatus;
 import vn.hcmute.edu.sia.enums.AccountRole;
 import vn.hcmute.edu.sia.enums.DocumentLifecycleStatus;
@@ -42,17 +52,28 @@ import vn.hcmute.edu.sia.enums.DocumentRequestStatus;
 import vn.hcmute.edu.sia.enums.DocumentRequestType;
 import vn.hcmute.edu.sia.enums.RagStatus;
 import vn.hcmute.edu.sia.exception.GlobalExceptionHandler;
+import vn.hcmute.edu.sia.exception.DuplicateDocumentException;
 import vn.hcmute.edu.sia.repository.AccountRepository;
 import vn.hcmute.edu.sia.repository.DocumentRagRequestRepository;
 import vn.hcmute.edu.sia.repository.DocumentRepository;
+import vn.hcmute.edu.sia.security.JwtService;
+import vn.hcmute.edu.sia.service.implement.RustFsDocumentStorageService;
+import vn.hcmute.edu.sia.validation.DocumentUploadValidator;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @ExtendWith(PostgresTestSchemaExtension.class)
 @SpringBootTest
@@ -79,6 +100,8 @@ class DocumentRagRequestPostgresIntegrationTest {
     @Autowired private DocumentService documentService;
     @Autowired private DocumentFolderService folderService;
     @Autowired private DocumentRagStatusService ragStatusService;
+    @Autowired private WebApplicationContext context;
+    @Autowired private JwtService jwt;
 
     @MockitoBean private DocumentStorageService documentStorageService;
     @MockitoBean private AiServiceClient aiServiceClient;
@@ -228,7 +251,7 @@ class DocumentRagRequestPostgresIntegrationTest {
         Document doc = documentRepository.saveAndFlush(new Document(
                 advisor, "Draft", "Original", true, "file.pdf", "draft/deleted.pdf", "application/pdf", 10, "a".repeat(64)
         ));
-        var metadata = new CreateDocumentUpdateRequest("Edited", null, false);
+        var metadata = new CreateDocumentUpdateRequest("Edited", "  Revised  ", false);
         UUID requestId = requestService.createAddRequest(advisor.getId(), doc.getId());
         assertThatThrownBy(() -> documentService.updateDraft(advisor.getId(), doc.getId(), metadata))
                 .isInstanceOf(ResponseStatusException.class)
@@ -239,7 +262,7 @@ class DocumentRagRequestPostgresIntegrationTest {
         requestService.rejectRequest(admin.getId(), requestId, "Needs revision");
         documentService.updateDraft(advisor.getId(), doc.getId(), metadata);
         Document updated = documentRepository.findById(doc.getId()).orElseThrow();
-        assertThat(updated.getDescription()).isNull();
+        assertThat(updated.getDescription()).isEqualTo("Revised");
         assertThat(updated.isAllowDownload()).isFalse();
 
         documentService.deleteDraft(advisor.getId(), doc.getId());
@@ -276,6 +299,210 @@ class DocumentRagRequestPostgresIntegrationTest {
 
         assertThat(documentRepository.existsById(doc.getId())).isFalse();
         verify(documentStorageService).delete(doc.getStoragePath());
+    }
+
+    @Test
+    void concurrentUploadsWithDifferentNamesAndOwnersKeepOnlyOneFile() throws Exception {
+        MockMvc mvc = MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).build();
+        var storage = new RustFsDocumentStorageService(mock(S3Client.class), new DocumentUploadValidator());
+        ReflectionTestUtils.setField(storage, "bucketName", "test-documents");
+        var firstFile = storage.store(pdf("first.pdf"), "application/pdf");
+        var secondFile = storage.store(pdf("second.pdf"), "application/pdf");
+        assertThat(firstFile.checksumSha256()).isEqualTo(secondFile.checksumSha256());
+        CyclicBarrier stored = new CyclicBarrier(2);
+        when(documentStorageService.store(any(), any())).thenAnswer(call -> {
+            MockMultipartFile file = call.getArgument(0);
+            stored.await(10, TimeUnit.SECONDS);
+            return firstFile.originalFilename().equals(file.getOriginalFilename()) ? firstFile : secondFile;
+        });
+
+        try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+            var first = pool.submit(() -> uploadStatus(mvc, advisor, "first.pdf"));
+            var second = pool.submit(() -> uploadStatus(mvc, otherAdvisor, "second.pdf"));
+            assertThat(List.of(first.get(15, TimeUnit.SECONDS), second.get(15, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(201, 409);
+        }
+
+        assertThat(documentRepository.count()).isOne();
+        Document saved = documentRepository.findAll().getFirst();
+        var rejected = saved.getStoragePath().equals(firstFile.storagePath()) ? secondFile : firstFile;
+        verify(documentStorageService).delete(rejected.storagePath());
+        verify(documentStorageService, never()).delete(saved.getStoragePath());
+    }
+
+    private int uploadStatus(MockMvc mvc, Account owner, String filename) throws Exception {
+        var result = mvc.perform(multipart("/api/documents")
+                .file(pdf(filename)).param("title", "Quy chế").param("description", "Mô tả")
+                .header("Authorization", "Bearer " + jwt.generateAccessToken(owner)));
+        if (result.andReturn().getResponse().getStatus() == 409) {
+            result.andExpect(jsonPath("$.code").value("DOCUMENT_DUPLICATE"))
+                    .andExpect(jsonPath("$.message").value("A document with the same content already exists"))
+                    .andExpect(jsonPath("$.documentId").doesNotExist())
+                    .andExpect(jsonPath("$.storagePath").doesNotExist());
+        }
+        return result.andReturn().getResponse().getStatus();
+    }
+
+    @Test
+    void duplicateIsBlockedEvenWhenAllMatchingDocumentsAreArchived() throws IOException {
+        Document old = createActiveDocument("Original", null, true);
+        Document another = createActiveDocument("Another copy", null, true);
+        var file = pdf("next.pdf");
+        var upload = new UploadDocumentRequest(file, "New", "Description", true);
+        when(documentStorageService.store(file, "application/pdf"))
+                .thenReturn(storedFile(file, "a".repeat(64)));
+        assertThatThrownBy(() -> documentService.uploadDocument(otherAdvisor.getId(), upload))
+                .isInstanceOf(DuplicateDocumentException.class);
+
+        old.archive();
+        documentRepository.saveAndFlush(old);
+        assertThatThrownBy(() -> documentService.uploadDocument(otherAdvisor.getId(), upload))
+                .isInstanceOf(DuplicateDocumentException.class);
+
+        another.archive();
+        documentRepository.saveAndFlush(another);
+        assertThatThrownBy(() -> documentService.uploadDocument(otherAdvisor.getId(), upload))
+                .isInstanceOf(DuplicateDocumentException.class);
+        assertThat(documentRepository.findAll()).hasSize(2)
+                .allMatch(doc -> doc.getLifecycleStatus() == DocumentLifecycleStatus.ARCHIVED);
+        verify(documentStorageService, never()).delete(old.getStoragePath());
+        verify(documentStorageService, never()).delete(another.getStoragePath());
+    }
+
+    @Test
+    void sameContentCanBeUploadedAfterDraftIsPhysicallyDeleted() throws IOException {
+        var file = pdf("guide.pdf");
+        var upload = new UploadDocumentRequest(file, "Guide", "Description", true);
+        when(documentStorageService.store(file, "application/pdf")).thenReturn(storedFile(file, "a".repeat(64)));
+        var draft = documentService.uploadDocument(advisor.getId(), upload);
+        documentService.deleteDraft(advisor.getId(), draft.documentId());
+
+        var replacement = documentService.uploadDocument(otherAdvisor.getId(), upload);
+        assertThat(replacement.documentId()).isNotEqualTo(draft.documentId());
+        assertThat(replacement.lifecycleStatus()).isEqualTo(DocumentLifecycleStatus.DRAFT);
+        assertThat(replacement.ragStatus()).isEqualTo(RagStatus.NOT_INDEXED);
+        assertThat(documentRepository.count()).isOne();
+    }
+
+    @Test
+    void processingAndFailedDraftsStillBlockDuplicateUploads() throws IOException {
+        Document old = documentRepository.saveAndFlush(new Document(
+                advisor, "Old", null, true, "old.pdf", "draft/old.pdf", "application/pdf", 10, "a".repeat(64)
+        ));
+        var file = pdf("new.pdf");
+        var upload = new UploadDocumentRequest(file, "New", "Description", true);
+        when(documentStorageService.store(file, "application/pdf")).thenReturn(storedFile(file, "a".repeat(64)));
+        old.startRagProcessing();
+        documentRepository.saveAndFlush(old);
+        assertThatThrownBy(() -> documentService.uploadDocument(otherAdvisor.getId(), upload))
+                .isInstanceOf(DuplicateDocumentException.class);
+        old.failRagIndexing();
+        documentRepository.saveAndFlush(old);
+        assertThatThrownBy(() -> documentService.uploadDocument(advisor.getId(), upload))
+                .isInstanceOf(DuplicateDocumentException.class);
+
+        requestService.retryRag(admin.getId(), old.getId());
+        verify(aiServiceClient).ingestFromStorage(any(AiServiceIngestRequest.class));
+        assertThat(documentRepository.findById(old.getId()).orElseThrow().getRagStatus()).isEqualTo(RagStatus.PROCESSING);
+    }
+
+    @Test
+    void sameNameWithDifferentContentIsAllowedAndRollbackDeletesOnlyNewFile() throws IOException {
+        Document old = createActiveDocument("Original", null, true);
+        var file = pdf(old.getOriginalFilename());
+        var upload = new UploadDocumentRequest(file, "New", "Description", true);
+        var stored = storedFile(file, "b".repeat(64));
+        when(documentStorageService.store(file, "application/pdf")).thenReturn(stored);
+        transactionTemplate.executeWithoutResult(tx -> {
+            documentService.uploadDocument(advisor.getId(), upload);
+            assertThat(documentRepository.count()).isEqualTo(2);
+            tx.setRollbackOnly();
+        });
+        assertThat(documentRepository.count()).isOne();
+        verify(documentStorageService).delete(stored.storagePath());
+        verify(documentStorageService, never()).delete(old.getStoragePath());
+    }
+
+    @Test
+    void pendingLegacyDraftCanBeReviewedRejectedAndFixedButNotApproved() throws Exception {
+        MockMvc mvc = MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).build();
+        String adminToken = "Bearer " + jwt.generateAccessToken(admin);
+        Document old = documentRepository.saveAndFlush(new Document(
+                advisor, "Old", null, true, "old.pdf", "draft/old.pdf", "application/pdf", 10, "a".repeat(64)
+        ));
+        mvc.perform(post("/api/document-requests/documents/{id}", old.getId())
+                        .header("Authorization", "Bearer " + jwt.generateAccessToken(advisor)))
+                .andExpect(status().isBadRequest());
+        assertThat(requestRepository.count()).isZero();
+        UUID id = requestRepository.saveAndFlush(new DocumentRagRequest(old, advisor)).getId();
+        when(documentStorageService.loadBytes(old.getStoragePath())).thenReturn(new byte[]{1});
+        assertThat(requestService.getReviewFile(admin.getId(), id).content()).isNotEmpty();
+        mvc.perform(post("/api/document-requests/{id}/approve", id).header("Authorization", adminToken))
+                .andExpect(status().isBadRequest());
+        assertThat(requestRepository.findById(id).orElseThrow().getStatus()).isEqualTo(DocumentRequestStatus.PENDING);
+        verify(aiServiceClient, never()).ingestFromStorage(any());
+        mvc.perform(post("/api/document-requests/{id}/reject", id).header("Authorization", adminToken)
+                        .contentType("application/json").content("{\"reason\":\"Thiếu mô tả\"}"))
+                .andExpect(status().isNoContent());
+        assertThat(requestRepository.findById(id).orElseThrow().getStatus()).isEqualTo(DocumentRequestStatus.REJECTED);
+        documentService.updateDraft(advisor.getId(), old.getId(), new CreateDocumentUpdateRequest("Old", "Bổ sung", true));
+        assertThat(requestService.createAddRequest(advisor.getId(), old.getId())).isNotNull();
+    }
+
+    @Test
+    void onlyAdvisorsCanUploadDocuments() throws Exception {
+        MockMvc mvc = MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).build();
+        for (Account account : List.of(admin, student)) {
+            mvc.perform(multipart("/api/documents").file(pdf("rules.pdf"))
+                            .param("title", "Rules").param("description", "Valid")
+                            .header("Authorization", "Bearer " + jwt.generateAccessToken(account)))
+                    .andExpect(status().isForbidden());
+        }
+        verify(documentStorageService, never()).store(any(), any());
+    }
+
+    @Test
+    void uploadAndEditRequireTrimmedDescriptionUpTo2000Characters() throws Exception {
+        MockMvc mvc = MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).build();
+        String token = "Bearer " + jwt.generateAccessToken(advisor);
+        var file = pdf("rules.pdf");
+        String description = "Đ".repeat(1999) + "📚";
+        for (String value : new String[]{null, "", "   ", "\u00a0\u2007", "\u0085", description + "x"}) {
+            var request = multipart("/api/documents").file(file).param("title", "Rules");
+            if (value != null) {
+                request.param("description", value);
+            }
+            mvc.perform(request.header("Authorization", token)).andExpect(status().isBadRequest());
+        }
+        verify(documentStorageService, never()).store(any(), any());
+        when(documentStorageService.store(any(), any())).thenReturn(storedFile(file, "a".repeat(64)));
+        mvc.perform(multipart("/api/documents").file(file).param("title", "Rules")
+                        .param("description", " \u00a0" + description + "\n ").header("Authorization", token))
+                .andExpect(status().isCreated());
+        Document draft = documentRepository.findAll().getFirst();
+        assertThat(draft.getDescription()).isEqualTo(description);
+
+        String url = "/api/documents/" + draft.getId() + "/draft";
+        String fields = "{\"title\":\"Updated\",\"allowDownload\":true";
+        for (String value : List.of("", ",\"description\":null", ",\"description\":\"\"",
+                ",\"description\":\"    \"", ",\"description\":\"" + description + "x\"")) {
+            mvc.perform(put(url).header("Authorization", token).contentType("application/json")
+                    .content(fields + value + "}")).andExpect(status().isBadRequest());
+        }
+        assertThat(documentRepository.findById(draft.getId()).orElseThrow().getTitle()).isEqualTo("Rules");
+        String updated = "B".repeat(2000);
+        mvc.perform(put(url).header("Authorization", token).contentType("application/json")
+                .content(fields + ",\"description\":\"  " + updated + "  \"}")).andExpect(status().isNoContent());
+        assertThat(documentRepository.findById(draft.getId()).orElseThrow().getDescription()).isEqualTo(updated);
+    }
+
+    private MockMultipartFile pdf(String name) {
+        return new MockMultipartFile("file", name, "application/pdf", "%PDF-1.4 test".getBytes(StandardCharsets.UTF_8));
+    }
+
+    private StoredDocumentFile storedFile(MockMultipartFile file, String checksum) {
+        return new StoredDocumentFile("documents/" + file.getOriginalFilename(), file.getOriginalFilename(),
+                "application/pdf", file.getSize(), checksum);
     }
 
     @Test
