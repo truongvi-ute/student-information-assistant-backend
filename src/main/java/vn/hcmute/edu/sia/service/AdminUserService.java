@@ -14,9 +14,9 @@ public interface AdminUserService {
 
     AdminUserResponse getUser(UUID id);
 
-    AdminUserResponse createAdvisor(UUID actorId, CreateAdvisorRequest request);
+    AdminUserResponse createAdvisor(CreateAdvisorRequest request);
 
-    AdminUserResponse updateStatus(UUID actorId, UUID id, AccountAccessStatus status);
+    AdminUserResponse updateStatus(UUID id, AccountAccessStatus status);
 
     AdminUserResponse revokeBlockedSessions(UUID id);
 }

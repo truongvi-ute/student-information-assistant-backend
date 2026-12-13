@@ -28,7 +28,6 @@ import vn.hcmute.edu.sia.enums.AccountRole;
 import vn.hcmute.edu.sia.enums.CatalogStatus;
 import vn.hcmute.edu.sia.repository.AccountRepository;
 import vn.hcmute.edu.sia.repository.AdvisorProfileRepository;
-import vn.hcmute.edu.sia.repository.AuditLogRepository;
 import vn.hcmute.edu.sia.repository.DepartmentRepository;
 import vn.hcmute.edu.sia.security.ChatSessionRegistry;
 import vn.hcmute.edu.sia.service.AdminUserService;
@@ -42,7 +41,6 @@ public class AdminUserServiceImpl implements AdminUserService {
     private final AccountRepository accountRepository;
     private final AdvisorProfileRepository advisorProfileRepository;
     private final DepartmentRepository departmentRepository;
-    private final AuditLogRepository auditLogRepository;
     private final PasswordEncoder passwordEncoder;
     private final RefreshTokenService refreshTokenService;
     private final ChatSessionRegistry chatSessionRegistry;
@@ -75,7 +73,7 @@ public class AdminUserServiceImpl implements AdminUserService {
 
     @Override
     @Transactional
-    public AdminUserResponse createAdvisor(UUID actorId, CreateAdvisorRequest request) {
+    public AdminUserResponse createAdvisor(CreateAdvisorRequest request) {
         PasswordPolicy.validate(request.initialPassword());
         if (accountRepository.existsByEmail(request.email())) {
             throw duplicateEmail();
@@ -98,17 +96,16 @@ public class AdminUserServiceImpl implements AdminUserService {
             throw exception;
         }
         advisorProfileRepository.save(profile);
-        auditLogRepository.logAccountAction(actorId, "CREATE_ADVISOR", advisor.getId());
         return getUser(advisor.getId());
     }
 
     @Override
     @Transactional(propagation = Propagation.NEVER)
-    public AdminUserResponse updateStatus(UUID actorId, UUID id, AccountAccessStatus status) {
+    public AdminUserResponse updateStatus(UUID id, AccountAccessStatus status) {
         if (status == null) {
             throw new IllegalArgumentException("Account status is required.");
         }
-        AdminUserResponse user = transaction.execute(tx -> changeStatus(actorId, id, status));
+        AdminUserResponse user = transaction.execute(tx -> changeStatus(id, status));
         if (status == AccountAccessStatus.ACTIVE) {
             return user;
         }
@@ -129,7 +126,7 @@ public class AdminUserServiceImpl implements AdminUserService {
         });
     }
 
-    private AdminUserResponse changeStatus(UUID actorId, UUID id, AccountAccessStatus status) {
+    private AdminUserResponse changeStatus(UUID id, AccountAccessStatus status) {
         Account account = accountRepository.findByIdForUpdate(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Account not found."));
         checkManagedRole(account.getRole());
@@ -139,12 +136,10 @@ public class AdminUserServiceImpl implements AdminUserService {
         }
         if (status == AccountAccessStatus.BLOCKED) {
             account.block();
-            auditLogRepository.logAccountAction(actorId, "BLOCK_USER", id);
         } else {
             // Thu hồi lại trước khi mở khóa nếu lần khóa trước Redis chưa xử lý được.
             closeSessions(id);
             account.activate();
-            auditLogRepository.logAccountAction(actorId, "UNBLOCK_USER", id);
         }
         return getUser(id);
     }
