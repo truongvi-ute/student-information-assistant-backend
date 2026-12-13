@@ -8,5 +8,6 @@ public record ChatHistoryResponse(
         List<ChatMessageResponse> messages,
         boolean hasNext,
         Instant partnerLastReadAt,
-        Instant myLastReadAt
+        Instant myLastReadAt,
+        Instant clearedAt
 ) {}

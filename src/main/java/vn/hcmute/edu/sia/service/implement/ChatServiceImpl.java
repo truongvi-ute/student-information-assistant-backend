@@ -52,6 +52,7 @@ public class ChatServiceImpl implements ChatService {
     private static final String USER_QUEUE_MESSAGES = "/queue/messages";
     private static final String USER_QUEUE_READ_RECEIPTS = "/queue/read-receipts";
     private static final String USER_QUEUE_MESSAGE_CHANGES = "/queue/message-changes";
+    private static final String USER_QUEUE_CONVERSATION_CLEARED = "/queue/conversation-cleared";
 
     private final AccountRepository accountRepository;
     private final AdvisorProfileRepository advisorProfileRepository;
@@ -162,7 +163,7 @@ public class ChatServiceImpl implements ChatService {
                     clientMessageId
             );
             if (existingMessage != null) {
-                handleExistingDirectRetry(conversation.getId(), existingMessage, sender, recipient, true);
+                handleExistingDirectRetry(existingMessage, sender, recipient, true);
                 return;
             }
         }
@@ -186,19 +187,19 @@ public class ChatServiceImpl implements ChatService {
                         clientMessageId
                 );
                 if (concurrentExisting != null) {
-                    handleExistingDirectRetry(conversation.getId(), concurrentExisting, sender, recipient, false);
+                    handleExistingDirectRetry(concurrentExisting, sender, recipient, false);
                     return;
                 }
             }
             throw exception;
         }
 
-        updateConversationActivityTimestamp(conversation.getId(), saved, true);
+        DirectConversation latest = updateConversationActivityTimestamp(saved);
 
         ChatMessageEvent event = toChatEvent(saved, sender.getId(), recipient.getId());
 
-        sendEventToUser(recipient.getEmail(), USER_QUEUE_MESSAGES, event);
-        sendEventToUser(sender.getEmail(), USER_QUEUE_MESSAGES, event);
+        sendVisibleMessage(latest, saved, recipient, event);
+        sendVisibleMessage(latest, saved, sender, event);
     }
 
     @Override
@@ -342,6 +343,9 @@ public class ChatServiceImpl implements ChatService {
             Instant lastMsgAt = previewDoc != null
                     ? extractInstant(previewDoc.get("createdAt"))
                     : null;
+            if (conv.isClearedFor(currentUserId, lastMsgAt)) {
+                continue;
+            }
             if (lastMsgAt == null) {
                 lastMsgAt = conv.getCreatedAt();
             }
@@ -360,7 +364,8 @@ public class ChatServiceImpl implements ChatService {
                     lastMsg,
                     lastMsgAt,
                     unreadCount,
-                    partnerLastReadAt
+                    partnerLastReadAt,
+                    conv.clearedAtFor(currentUserId)
             ));
         }
 
@@ -374,6 +379,43 @@ public class ChatServiceImpl implements ChatService {
         });
 
         return result;
+    }
+
+    @Override
+    public ClearConversationResponse clearConversation(UUID actorId, String conversationId, Instant expectedClearedAt) {
+        Account actor = requireActiveChatAccount(actorId);
+        DirectConversation conv = requireActiveDirectConversationForMember(
+                conversationId, actorId, "Conversation not found"
+        );
+        boolean isStudent = actorId.toString().equals(conv.getStudentId());
+        String clearField = isStudent ? "student_cleared_at" : "advisor_cleared_at";
+        Instant previous = conv.clearedAtFor(actorId);
+        Instant now = Instant.now(clock).truncatedTo(ChronoUnit.MILLIS);
+        String partnerId = resolvePartnerId(conv, actorId);
+
+        if (expectedClearedAt != null && (previous == null || expectedClearedAt.isAfter(previous))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Invalid conversation clear timestamp");
+        }
+        if (previous != null && (!previous.equals(expectedClearedAt) || !now.isAfter(previous))) {
+            return new ClearConversationResponse(conv.getId(), partnerId, previous);
+        }
+
+        // Chỉ cập nhật khi mốc cũ còn khớp để lần gửi lại không ẩn thêm tin mới.
+        Query query = new Query(Criteria.where("_id").is(conv.getId())
+                .and("deleted_at").isNull()
+                .and(isStudent ? "student_id" : "advisor_id").is(actorId.toString())
+                .and(clearField).is(previous));
+        var result = mongoTemplate.updateFirst(query, new Update().set(clearField, now), DirectConversation.class);
+        if (result.getModifiedCount() == 0) {
+            DirectConversation latest = requireActiveDirectConversationForMember(
+                    conversationId, actorId, "Conversation not found"
+            );
+            return new ClearConversationResponse(conv.getId(), partnerId, latest.clearedAtFor(actorId));
+        }
+
+        ClearConversationResponse response = new ClearConversationResponse(conv.getId(), partnerId, now);
+        sendEventToUser(actor.getEmail(), USER_QUEUE_CONVERSATION_CLEARED, response);
+        return response;
     }
 
     @Override
@@ -417,16 +459,18 @@ public class ChatServiceImpl implements ChatService {
 
         DirectConversation conv = conversationOpt.get();
         Instant targetReadAt = resolveTargetReadAt(conv, request);
-        if (targetReadAt == null) {
+        if (targetReadAt == null || conv.isClearedFor(currentUserId, targetReadAt)) {
             return new MarkChatReadResponse(conv.getId(), request.contactId(), null, false);
         }
 
         boolean isStudent = currentUser.getRole() == AccountRole.STUDENT;
         String readField = isStudent ? "student_last_read_at" : "advisor_last_read_at";
+        String clearField = isStudent ? "student_cleared_at" : "advisor_cleared_at";
 
         Query query = new Query(
                 Criteria.where("_id").is(conv.getId())
                         .and("deleted_at").isNull()
+                        .orOperator(Criteria.where(clearField).isNull(), Criteria.where(clearField).lt(targetReadAt))
         );
         Update update = new Update().max(readField, targetReadAt);
         DirectConversation beforeUpdate = mongoTemplate.findAndModify(
@@ -503,7 +547,7 @@ public class ChatServiceImpl implements ChatService {
                 .findByStudentIdAndAdvisorIdAndConversationType(studentId.toString(), advisorId.toString(), "ADVISOR");
 
         if (conversation.isEmpty() || conversation.get().getDeletedAt() != null) {
-            return new ChatHistoryResponse(null, List.of(), false, null, null);
+            return new ChatHistoryResponse(null, List.of(), false, null, null, null);
         }
 
         DirectConversation conv = conversation.get();
@@ -513,6 +557,10 @@ public class ChatServiceImpl implements ChatService {
 
         Criteria visibleCriteria = visibleForUserCriteria(currentUserId)
                 .and("conversation_id").is(conv.getId());
+        Instant clearedAt = conv.clearedAtFor(currentUserId);
+        if (clearedAt != null) {
+            visibleCriteria.and("created_at").gt(clearedAt);
+        }
         Query historyQuery = new Query(visibleCriteria)
                 .with(Sort.by(Sort.Order.desc("created_at"), Sort.Order.desc("_id")))
                 .skip((long) page * size)
@@ -540,7 +588,8 @@ public class ChatServiceImpl implements ChatService {
                 messages,
                 hasNext,
                 partnerLastReadAt,
-                myLastReadAt
+                myLastReadAt,
+                clearedAt
         );
     }
 
@@ -560,7 +609,8 @@ public class ChatServiceImpl implements ChatService {
 
         DirectConversation conv = requireActiveDirectConversationForMember(
                 userMessage.getConversationId(),
-                actorId
+                actorId,
+                "Message not found"
         );
 
         if (!userMessage.isOwnedBy(actorId)) {
@@ -570,7 +620,7 @@ public class ChatServiceImpl implements ChatService {
             );
         }
 
-        if (userMessage.isRecalled()) {
+        if (userMessage.isRecalled() || conv.isClearedFor(actorId, userMessage.getCreatedAt())) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Message not found");
         }
 
@@ -622,7 +672,8 @@ public class ChatServiceImpl implements ChatService {
 
         DirectConversation conv = requireActiveDirectConversationForMember(
                 userMessage.getConversationId(),
-                actorId
+                actorId,
+                "Message not found"
         );
 
         if (!userMessage.isOwnedBy(actorId)) {
@@ -632,6 +683,9 @@ public class ChatServiceImpl implements ChatService {
             );
         }
 
+        if (conv.isClearedFor(actorId, userMessage.getCreatedAt())) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Message not found");
+        }
         if (userMessage.isRecalled()) {
             return;
         }
@@ -739,7 +793,6 @@ public class ChatServiceImpl implements ChatService {
             );
             if (existing != null) {
                 return replayOrRejectForward(
-                        existingConvOpt.get().getId(),
                         existing,
                         sourceAiMessageId,
                         student,
@@ -808,21 +861,20 @@ public class ChatServiceImpl implements ChatService {
             if (racedExisting == null) {
                 throw ex;
             }
-            return replayOrRejectForward(conv.getId(), racedExisting, sourceAiMessageId, student, advisor);
+            return replayOrRejectForward(racedExisting, sourceAiMessageId, student, advisor);
         }
 
-        updateConversationActivityTimestamp(conv.getId(), saved, true);
+        DirectConversation latest = updateConversationActivityTimestamp(saved);
         ChatMessageEvent event = toChatEvent(saved, studentId, advisor.getId());
-        sendEventToUser(advisor.getEmail(), USER_QUEUE_MESSAGES, event);
-        sendEventToUser(student.getEmail(), USER_QUEUE_MESSAGES, event);
+        sendVisibleMessage(latest, saved, advisor, event);
+        boolean visibleToSender = sendVisibleMessage(latest, saved, student, event);
 
         return ForwardChatMessageResult.created(
-                toChatMessageResponse(saved, conv.getId(), studentId, advisor.getId())
+                visibleToSender ? toChatMessageResponse(saved, conv.getId(), studentId, advisor.getId()) : null
         );
     }
 
     private ForwardChatMessageResult replayOrRejectForward(
-            String conversationId,
             UserMessage existing,
             String requestedSourceAiMessageId,
             Account student,
@@ -841,12 +893,11 @@ public class ChatServiceImpl implements ChatService {
                     "Client message ID conflicts with another message"
             );
         }
-        if (existing.isHiddenForSender()) {
+        if (existing.isHiddenForSender() || !handleExistingDirectRetry(existing, student, advisor, true)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Forwarded message is hidden for the sender");
         }
-        handleExistingDirectRetry(conversationId, existing, student, advisor, true);
         return ForwardChatMessageResult.replayed(
-                toChatMessageResponse(existing, conversationId, student.getId(), advisor.getId())
+                toChatMessageResponse(existing, existing.getConversationId(), student.getId(), advisor.getId())
         );
     }
 
@@ -890,22 +941,22 @@ public class ChatServiceImpl implements ChatService {
 
         List<Criteria> conversationCriteriaList = new ArrayList<>();
         for (DirectConversation conv : conversations) {
-            Instant myLastReadAt = currentUserRole == AccountRole.STUDENT
+            Instant unreadAfter = currentUserRole == AccountRole.STUDENT
                     ? conv.getStudentLastReadAt()
                     : conv.getAdvisorLastReadAt();
-
-            if (myLastReadAt != null
-                    && conv.getLastMessageAt() != null
-                    && !conv.getLastMessageAt().isAfter(myLastReadAt)) {
-                continue;
+            Instant clearedAt = currentUserRole == AccountRole.STUDENT
+                    ? conv.getStudentClearedAt()
+                    : conv.getAdvisorClearedAt();
+            if (clearedAt != null && (unreadAfter == null || clearedAt.isAfter(unreadAfter))) {
+                unreadAfter = clearedAt;
             }
 
-            if (myLastReadAt == null) {
+            if (unreadAfter == null) {
                 conversationCriteriaList.add(Criteria.where("conversation_id").is(conv.getId()));
             } else {
                 conversationCriteriaList.add(
                         Criteria.where("conversation_id").is(conv.getId())
-                                .and("created_at").gt(myLastReadAt)
+                                .and("created_at").gt(unreadAfter)
                 );
             }
         }
@@ -942,32 +993,29 @@ public class ChatServiceImpl implements ChatService {
         return unreadMap;
     }
 
-    private boolean updateConversationActivityTimestamp(
-            String conversationId,
-            UserMessage message,
-            boolean allowEqualTimestamp
-    ) {
-        Criteria timestampCriteria = allowEqualTimestamp
-                ? Criteria.where("last_message_at").lte(message.getCreatedAt())
-                : Criteria.where("last_message_at").lt(message.getCreatedAt());
-
-        Query updateQuery = new Query(
-                Criteria.where("_id").is(conversationId)
-                        .orOperator(
-                                Criteria.where("last_message_at").isNull(),
-                                timestampCriteria
-                        )
-        );
+    private DirectConversation updateConversationActivityTimestamp(UserMessage message) {
+        Query query = new Query(Criteria.where("_id").is(message.getConversationId()).and("deleted_at").isNull());
         Update update = new Update()
                 .unset("last_message")
-                .set("last_message_at", message.getCreatedAt())
-                .set("updated_at", message.getCreatedAt());
-        var result = mongoTemplate.updateFirst(updateQuery, update, ChatConversation.class);
-        return result != null && result.getModifiedCount() > 0;
+                .max("last_message_at", message.getCreatedAt())
+                .max("updated_at", message.getCreatedAt());
+        // Lấy mốc xóa và thời điểm tin cuối ngay trước lần cập nhật này.
+        DirectConversation before = mongoTemplate.findAndModify(query, update, DirectConversation.class);
+        if (before == null) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Conversation not found");
+        }
+        return before;
     }
 
-    private void handleExistingDirectRetry(
-            String conversationId,
+    private boolean sendVisibleMessage(DirectConversation conv, UserMessage message, Account viewer, ChatMessageEvent event) {
+        if (conv.isClearedFor(viewer.getId(), message.getCreatedAt())) {
+            return false;
+        }
+        sendEventToUser(viewer.getEmail(), USER_QUEUE_MESSAGES, event);
+        return true;
+    }
+
+    private boolean handleExistingDirectRetry(
             UserMessage existingMessage,
             Account sender,
             Account recipient,
@@ -979,26 +1027,25 @@ public class ChatServiceImpl implements ChatService {
                     USER_QUEUE_MESSAGE_CHANGES,
                     ChatMessageChangeEvent.recalled(
                             existingMessage.getId(),
-                            conversationId,
+                            existingMessage.getConversationId(),
                             sender.getId().toString(),
                             recipient.getId().toString(),
                             existingMessage.getDeletedAt()
                     )
             );
-            return;
+            return false;
         }
 
-        boolean repaired = updateConversationActivityTimestamp(conversationId, existingMessage, false);
+        DirectConversation conv = updateConversationActivityTimestamp(existingMessage);
+        Instant createdAt = existingMessage.getCreatedAt();
         ChatMessageEvent event = toChatEvent(existingMessage, sender.getId(), recipient.getId());
         if (notifyRecipientIfRepaired
-                && repaired
-                && existingMessage.getCreatedAt() != null
-                && !existingMessage.getCreatedAt().isAfter(Instant.now(clock).minusSeconds(1))) {
-            sendEventToUser(recipient.getEmail(), USER_QUEUE_MESSAGES, event);
+                && createdAt != null
+                && (conv.getLastMessageAt() == null || createdAt.isAfter(conv.getLastMessageAt()))
+                && !createdAt.isAfter(Instant.now(clock).minusSeconds(1))) {
+            sendVisibleMessage(conv, existingMessage, recipient, event);
         }
-        if (!existingMessage.isHiddenForSender()) {
-            sendEventToUser(sender.getEmail(), USER_QUEUE_MESSAGES, event);
-        }
+        return !existingMessage.isHiddenForSender() && sendVisibleMessage(conv, existingMessage, sender, event);
     }
 
     private Map<String, Document> computeLatestVisibleMessages(
@@ -1064,17 +1111,19 @@ public class ChatServiceImpl implements ChatService {
         return account;
     }
 
-    private DirectConversation requireActiveDirectConversationForMember(String conversationId, UUID memberId) {
+    private DirectConversation requireActiveDirectConversationForMember(
+            String conversationId, UUID memberId, String notFoundReason
+    ) {
         ChatConversation conv = conversationRepository.findById(conversationId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Message not found"));
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, notFoundReason));
         if (!(conv instanceof DirectConversation directConv)
                 || !"ADVISOR".equals(directConv.getConversationType())
                 || directConv.getDeletedAt() != null) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Message not found");
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, notFoundReason);
         }
         String memberStr = memberId.toString();
         if (!memberStr.equals(directConv.getStudentId()) && !memberStr.equals(directConv.getAdvisorId())) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Message not found");
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, notFoundReason);
         }
         return directConv;
     }
