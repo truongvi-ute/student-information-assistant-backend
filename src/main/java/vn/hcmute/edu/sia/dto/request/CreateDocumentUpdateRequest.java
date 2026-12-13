@@ -10,6 +10,7 @@ import jakarta.validation.constraints.Size;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.Setter;
+import vn.hcmute.edu.sia.validation.DocumentUploadValidator;
 
 @Getter
 @Setter
@@ -21,7 +22,6 @@ public class CreateDocumentUpdateRequest {
 
     private String description;
 
-    // Distinguishes omitted "description" key (400) from explicit null/blank (clear description).
     @JsonIgnore
     @Setter(AccessLevel.NONE)
     @AssertTrue(message = "Description field must be provided")
@@ -45,5 +45,9 @@ public class CreateDocumentUpdateRequest {
     public void setDescription(String description) {
         this.description = description;
         this.descriptionPresent = true;
+    }
+
+    public String requireDraftDescription() {
+        return DocumentUploadValidator.requireDescription(description);
     }
 }

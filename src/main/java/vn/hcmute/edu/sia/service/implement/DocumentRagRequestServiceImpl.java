@@ -7,6 +7,7 @@ import vn.hcmute.edu.sia.enums.DocumentLifecycleStatus;
 import vn.hcmute.edu.sia.enums.RagStatus;
 import vn.hcmute.edu.sia.exception.DocumentStorageException;
 import vn.hcmute.edu.sia.service.DocumentStorageService;
+import vn.hcmute.edu.sia.validation.DocumentUploadValidator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -75,6 +76,7 @@ public class DocumentRagRequestServiceImpl implements DocumentRagRequestService 
         }
 
         requireAddEligibleDocument(document);
+        DocumentUploadValidator.requireDescription(document.getDescription());
         if (requestRepository.existsByDocumentAndStatus(document, DocumentRequestStatus.PENDING)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "This document already has a pending request");
         }
@@ -166,6 +168,7 @@ public class DocumentRagRequestServiceImpl implements DocumentRagRequestService 
         switch (request.getRequestType()) {
             case ADD -> {
                 requireAddEligibleDocument(lockedDocument);
+                DocumentUploadValidator.requireDescription(lockedDocument.getDescription());
                 request.approve(admin);
                 lockedDocument.startRagProcessing();
                 scheduleIngestion(lockedDocument);

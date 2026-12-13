@@ -242,6 +242,21 @@ Response thanh cong:
 
 Loi thuong gap: reset token sai/het han, password khong dung policy, confirm password khong khop, hoac password moi trung password hien tai. Password moi can tu 6 den 72 ky tu va co it nhat 1 chu cai, 1 chu so.
 
+## Tài liệu và xét duyệt (UC09, UC10)
+
+| API | Quyền và dữ liệu gửi lên | Kết quả |
+| --- | --- | --- |
+| `POST /api/documents` | Tư vấn viên gửi multipart gồm `file` (PDF/DOCX tối đa 20 MiB), `title`, `description`, `allowDownload` (mặc định `true`) | `201` tạo bản nháp `DRAFT / NOT_INDEXED` |
+| `PUT /api/documents/{id}/draft` | Tư vấn viên sở hữu bản nháp chưa có yêu cầu chờ duyệt gửi JSON gồm `title`, `description`, `allowDownload` | `204` cập nhật bản nháp |
+| `POST /api/document-requests/documents/{id}` | Tư vấn viên sở hữu bản nháp gửi yêu cầu ADD | `201` trả mã yêu cầu |
+| `POST /api/document-requests/{requestId}/approve` | Quản trị viên duyệt ADD đang chờ | `204` chuyển tài liệu sang `DRAFT / PROCESSING` |
+
+Backend bỏ khoảng trắng hai đầu mô tả trước khi lưu. Mô tả phải có từ 1 đến 2.000 ký tự Unicode. Thiếu trường, giá trị null, chuỗi trống hoặc vượt giới hạn đều trả `400`. Backend kiểm tra lại mô tả khi gửi và duyệt ADD. Nếu yêu cầu cũ thiếu mô tả, yêu cầu vẫn ở trạng thái `PENDING`. Quản trị viên có thể gọi `POST /api/document-requests/{requestId}/reject` với `{"reason":"Thiếu mô tả"}` để chủ sở hữu bổ sung và gửi lại. Tài liệu đã duyệt vẫn được tiếp tục xử lý hoặc thử lại RAG.
+
+Nếu SHA-256 của tệp trùng với bất kỳ tài liệu `DRAFT` hoặc `ACTIVE` nào, API upload trả `409` với `code` là `DOCUMENT_DUPLICATE`. Phản hồi không chứa thông tin về bản trùng. Nếu tất cả bản trùng đã `ARCHIVED`, lần tải lên tạo bản nháp mới.
+
+Các lượt upload cùng checksum dùng chung khóa giao dịch PostgreSQL trước khi kiểm tra trùng ở mức cô lập `READ COMMITTED`. Luồng ghi mới phải dùng cùng quy tắc khóa. Không cần migration hoặc thay đổi dữ liệu cũ.
+
 ## Ngữ cảnh chuyển tiếp AI
 
 `UserMessage` lưu trực tiếp mã hội thoại nguồn, mã câu hỏi, mã câu trả lời AI và bản sao nội dung hỏi–đáp để đáp ứng UC08/QĐ08. Xóa nguồn AI không làm mất nội dung đã chuyển tiếp; thu hồi tin chuyển tiếp sẽ xóa cả bản sao này.

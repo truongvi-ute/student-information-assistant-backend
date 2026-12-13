@@ -20,6 +20,32 @@ public class DocumentUploadValidator {
     private static final String DOCX_MIME_TYPE =
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
+    public static String requireDescription(String description) {
+        if (description == null) {
+            throw new IllegalArgumentException("Description must not be blank");
+        }
+        int start = 0;
+        int end = description.length();
+        while (start < end && isSpace(description.charAt(start))) {
+            start++;
+        }
+        while (end > start && isSpace(description.charAt(end - 1))) {
+            end--;
+        }
+        if (start == end) {
+            throw new IllegalArgumentException("Description must not be blank");
+        }
+        if (description.codePointCount(start, end) > 2000) {
+            throw new IllegalArgumentException("Description must not exceed 2000 characters");
+        }
+        return description.substring(start, end);
+    }
+
+    private static boolean isSpace(char character) {
+        return character <= ' ' || Character.isWhitespace(character) || Character.isSpaceChar(character)
+                || character == '\u0085' || character == '\uFEFF';
+    }
+
     public String validateAndGetMimeType(MultipartFile file) {
         if (file == null || file.isEmpty()) {
             throw new IllegalArgumentException("A non-empty document file is required");

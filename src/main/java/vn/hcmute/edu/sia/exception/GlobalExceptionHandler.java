@@ -55,6 +55,17 @@ public class GlobalExceptionHandler {
                 );
         }
 
+        @ExceptionHandler(DuplicateDocumentException.class)
+        public ResponseEntity<CodedErrorResponse> handleDuplicateDocument(DuplicateDocumentException exception) {
+                return ResponseEntity.status(HttpStatus.CONFLICT).body(new CodedErrorResponse(
+                        HttpStatus.CONFLICT.value(),
+                        HttpStatus.CONFLICT.getReasonPhrase(),
+                        "DOCUMENT_DUPLICATE",
+                        exception.getMessage(),
+                        OffsetDateTime.now()
+                ));
+        }
+
         @ExceptionHandler(DocumentStorageException.class)
         public ResponseEntity<ApiErrorResponse> handleDocumentStorage(
                 DocumentStorageException exception

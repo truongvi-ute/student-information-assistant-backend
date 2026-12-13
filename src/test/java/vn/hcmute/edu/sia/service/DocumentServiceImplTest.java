@@ -92,6 +92,20 @@ class DocumentServiceImplTest {
         verify(documentRepository).saveAndFlush(any(Document.class));
     }
 
+    @Test
+    void uploadFailureDeletesStoredFileAndPreservesDatabaseError() throws IOException {
+        var request = new UploadDocumentRequest(file, "Quy chế", "Mô tả", true);
+        var failure = new IllegalStateException("Failed to save document");
+        when(accountRepository.findById(advisorId)).thenReturn(Optional.of(advisor));
+        when(documentUploadValidator.validateAndGetMimeType(file)).thenReturn("application/pdf");
+        when(documentStorageService.store(file, "application/pdf")).thenReturn(storedFile);
+        when(documentRepository.saveAndFlush(any(Document.class))).thenThrow(failure);
+        doThrow(new IOException("Storage unavailable")).when(documentStorageService).delete(storedFile.storagePath());
+
+        assertThatThrownBy(() -> documentService.uploadDocument(advisorId, request)).isSameAs(failure);
+        verify(documentStorageService).delete(storedFile.storagePath());
+    }
+
     @ParameterizedTest
     @EnumSource(value = AccountRole.class, names = {"ADMIN", "STUDENT"})
     @DisplayName("Chỉ Advisor được tải tài liệu lên")

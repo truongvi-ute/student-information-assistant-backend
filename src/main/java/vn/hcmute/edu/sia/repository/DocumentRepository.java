@@ -11,8 +11,16 @@ import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import vn.hcmute.edu.sia.entity.Document;
+import vn.hcmute.edu.sia.enums.DocumentLifecycleStatus;
 
 public interface DocumentRepository extends JpaRepository<Document, UUID> {
+
+    @Query(value = "SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(:checksum, 0))", nativeQuery = true)
+    void lockUploadChecksum(@Param("checksum") String checksum);
+
+    boolean existsByChecksumSha256IgnoreCaseAndLifecycleStatusIn(
+            String checksum, Collection<DocumentLifecycleStatus> statuses
+    );
 
     @Query("SELECT d FROM Document d JOIN FETCH d.uploadedBy ORDER BY d.createdAt DESC")
     List<Document> findAllWithUploaderOrderByCreatedAtDesc();
