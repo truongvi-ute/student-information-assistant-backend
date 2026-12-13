@@ -10,6 +10,7 @@ import java.util.HexFormat;
 
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import vn.hcmute.edu.sia.dto.internal.OtpVerificationResult;
 import vn.hcmute.edu.sia.dto.request.ForgotPasswordRequest;
@@ -155,6 +156,7 @@ public class ForgotPasswordServiceImpl implements ForgotPasswordService {
     }
 
     @Override
+    @Transactional
     public PasswordResetResponse resetPassword(ResetPasswordRequest request) {
         String newPassword = request.newPassword();
         PasswordPolicy.validate(newPassword);
@@ -177,6 +179,7 @@ public class ForgotPasswordServiceImpl implements ForgotPasswordService {
 
         Account account = accountRepository
                 .findByEmail(email)
+                .filter(Account::isActive)
                 .orElseThrow(() ->
                         new IllegalArgumentException(
                                 "Reset token is invalid or expired."

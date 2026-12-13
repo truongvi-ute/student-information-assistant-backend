@@ -278,21 +278,3 @@ CREATE TABLE notifications (
 		REFERENCES users(user_id)
 		ON DELETE CASCADE
 );
-
-
-CREATE TABLE audit_logs (
-	audit_log_id BIGSERIAL,
-	actor_user_id UUID,
-	action VARCHAR(100) NOT NULL,
-	entity_type VARCHAR(100),
-	entity_id UUID,
-	metadata JSONB,
-	created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-
-	CONSTRAINT pk_audit_logs PRIMARY KEY (audit_log_id),
-
-	CONSTRAINT fk_audit_logs_actor_user_id
-		FOREIGN KEY (actor_user_id)
-		REFERENCES users(user_id)
-		ON DELETE RESTRICT
-);

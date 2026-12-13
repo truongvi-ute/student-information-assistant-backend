@@ -84,6 +84,11 @@ public class StompAuthenticationInterceptor implements ChannelInterceptor {
         Account account;
         try {
             UUID accountId = jwtService.extractUserId(token);
+            // Gắn ID trước khi đọc trạng thái để không bỏ sót phiên đang kết nối lúc Admin khóa.
+            var attributes = accessor.getSessionAttributes();
+            if (attributes != null && attributes.putIfAbsent(ChatSessionRegistry.ACCOUNT_ID, accountId) != null) {
+                throw new AccessDeniedException("STOMP session already connected.");
+            }
             account = accountRepository.findById(accountId)
                     .orElseThrow(() ->
                             new AccessDeniedException("Account not found.")
