@@ -253,7 +253,7 @@ Loi thuong gap: reset token sai/het han, password khong dung policy, confirm pas
 
 Trường `description` bắt buộc và có độ dài từ 1 đến 2.000 ký tự Unicode sau khi bỏ khoảng trắng hai đầu. Nếu mô tả không hợp lệ, cả bốn API trên đều trả `400`. Khi đó, yêu cầu `ADD` đang chờ duyệt vẫn giữ trạng thái `PENDING`.
 
-API tải lên trả `409` với `code` là `DOCUMENT_DUPLICATE` nếu SHA-256 của tệp trùng với tài liệu `DRAFT` hoặc `ACTIVE`. Nếu chỉ trùng với tài liệu `ARCHIVED`, hệ thống tạo bản nháp mới.
+API tải lên trả `409` với `code` là `DOCUMENT_DUPLICATE` nếu SHA-256 của tệp trùng với bất kỳ tài liệu nào trong hệ thống, kể cả tài liệu `ARCHIVED`.
 
 ## Ngữ cảnh chuyển tiếp AI
 
