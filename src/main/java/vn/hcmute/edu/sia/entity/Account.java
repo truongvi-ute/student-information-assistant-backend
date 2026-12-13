@@ -10,6 +10,7 @@ import java.time.Instant;
 import java.util.UUID;
 
 import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.DynamicUpdate;
 import org.hibernate.annotations.UpdateTimestamp;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -24,6 +25,7 @@ import vn.hcmute.edu.sia.enums.AccountRole;
 import vn.hcmute.edu.sia.util.EmailNormalizer;
 
 @Entity
+@DynamicUpdate
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 @Table(name = "users")
@@ -106,6 +108,10 @@ public class Account {
     
     public boolean isPasswordChangeRequired() {
         return passwordChangeRequired;
+    }
+
+    public void block() {
+        this.accessStatus = AccountAccessStatus.BLOCKED;
     }
 
     public void activate() {
