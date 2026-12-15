@@ -10,8 +10,8 @@ import vn.hcmute.edu.sia.dto.request.ChangePasswordRequest;
 import vn.hcmute.edu.sia.dto.response.PasswordChangedResponse;
 import vn.hcmute.edu.sia.entity.Account;
 import vn.hcmute.edu.sia.repository.AccountRepository;
+import vn.hcmute.edu.sia.security.ChatSessionRegistry;
 import vn.hcmute.edu.sia.service.ChangePasswordService;
-import vn.hcmute.edu.sia.service.RefreshTokenService;
 import vn.hcmute.edu.sia.validation.PasswordPolicy;
 
 @Service
@@ -19,16 +19,16 @@ public class ChangePasswordServiceImpl implements ChangePasswordService {
 
     private final AccountRepository accountRepository;
     private final PasswordEncoder passwordEncoder;
-    private final RefreshTokenService refreshTokenService;
+    private final ChatSessionRegistry chatSessions;
 
     public ChangePasswordServiceImpl(
             AccountRepository accountRepository,
             PasswordEncoder passwordEncoder,
-            RefreshTokenService refreshTokenService
+            ChatSessionRegistry chatSessions
     ) {
         this.accountRepository = accountRepository;
         this.passwordEncoder = passwordEncoder;
-        this.refreshTokenService = refreshTokenService;
+        this.chatSessions = chatSessions;
     }
 
     @Override
@@ -56,7 +56,7 @@ public class ChangePasswordServiceImpl implements ChangePasswordService {
 
         account.resetPassword(passwordEncoder.encode(request.newPassword()));
         accountRepository.save(account);
-        refreshTokenService.revokeAll(accountId);
+        chatSessions.closeAfterCommit(accountId, account.getPasswordHash());
 
         return new PasswordChangedResponse("Password changed successfully.");
     }

@@ -6,11 +6,15 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import jakarta.persistence.EntityManager;
+import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -26,6 +30,8 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.context.WebApplicationContext;
 import org.springframework.web.server.ResponseStatusException;
@@ -34,7 +40,11 @@ import org.springframework.web.socket.client.standard.StandardWebSocketClient;
 import org.springframework.web.socket.messaging.WebSocketStompClient;
 import tools.jackson.databind.ObjectMapper;
 
+import vn.hcmute.edu.sia.dto.request.ChangePasswordRequest;
 import vn.hcmute.edu.sia.dto.request.CreateAdvisorRequest;
+import vn.hcmute.edu.sia.dto.request.LoginRequest;
+import vn.hcmute.edu.sia.dto.request.ResetPasswordRequest;
+import vn.hcmute.edu.sia.dto.request.VerifyForgotPasswordOtpRequest;
 import vn.hcmute.edu.sia.dto.response.LoginResponse;
 import vn.hcmute.edu.sia.entity.Account;
 import vn.hcmute.edu.sia.entity.Cohort;
@@ -44,11 +54,11 @@ import vn.hcmute.edu.sia.entity.Major;
 import vn.hcmute.edu.sia.entity.StudentProfile;
 import vn.hcmute.edu.sia.enums.AccountAccessStatus;
 import vn.hcmute.edu.sia.enums.AccountRole;
+import vn.hcmute.edu.sia.enums.OtpPurpose;
 import vn.hcmute.edu.sia.repository.AccountRepository;
 import vn.hcmute.edu.sia.repository.AdvisorProfileRepository;
 import vn.hcmute.edu.sia.repository.DepartmentRepository;
 import vn.hcmute.edu.sia.security.ChatSessionRegistry;
-import vn.hcmute.edu.sia.security.JwtService;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -91,7 +101,10 @@ class AdminUserIntegrationTest {
     @MockitoSpyBean private AdminUserService users;
     @MockitoSpyBean private ChatSessionRegistry chatSessions;
     @MockitoSpyBean private RefreshTokenService tokens;
-    @Autowired private JwtService jwt;
+    @Autowired private LoginService loginService;
+    @Autowired private ChangePasswordService changePasswords;
+    @Autowired private ForgotPasswordService forgotPasswords;
+    @Autowired private OtpService otpService;
     @Autowired private PasswordEncoder encoder;
     @Autowired private TransactionTemplate transaction;
     @Value("${local.server.port}") private int port;
@@ -216,12 +229,15 @@ class AdminUserIntegrationTest {
                 .andExpect(jsonPath("$.departmentName").value(department.getName()))
                 .andExpect(jsonPath("$.passwordHash").doesNotExist());
         String token = login(email, "Demo1234", true);
+        String secondToken = login(email, "Demo1234", true);
         mvc.perform(get("/api/users/me").header("Authorization", token)).andExpect(status().isOk());
         mvc.perform(get("/api/chat/departments").header("Authorization", token)).andExpect(status().isForbidden());
         mvc.perform(post("/api/auth/change-password").header("Authorization", token)
                         .contentType("application/json").content("""
                         {"currentPassword":"Demo1234","newPassword":"Changed123","confirmPassword":"Changed123"}
                         """)).andExpect(status().isOk());
+        mvc.perform(get("/api/users/me").header("Authorization", token)).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/users/me").header("Authorization", secondToken)).andExpect(status().isUnauthorized());
         String newToken = login(email, "Changed123", false);
         mvc.perform(get("/api/chat/departments").header("Authorization", newToken))
                 .andExpect(status().isOk());
@@ -280,6 +296,207 @@ class AdminUserIntegrationTest {
         }
         Account advisor = accounts.findByEmail(email).orElseThrow();
         assertThat(profiles.existsByAccount_Id(advisor.getId())).isTrue();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void passwordChangeOrResetRevokesBothSessionsAndClosesChat(boolean reset) throws Exception {
+        Account student = createStudentWithPassword();
+        var first = tokens.issue(student);
+        var second = tokens.issue(student);
+        WebSocketStompClient client = new WebSocketStompClient(new StandardWebSocketClient());
+        client.start();
+        try {
+            var closed = new CompletableFuture<Void>();
+            StompSession chat = connect(client, student, closed);
+            if (reset) {
+                var request = resetRequest(student);
+                mvc.perform(post("/api/auth/reset-password").contentType("application/json")
+                                .content(objectMapper.writeValueAsString(request)))
+                        .andExpect(status().isOk());
+            } else {
+                mvc.perform(post("/api/auth/change-password").header("Authorization", "Bearer " + first.accessToken())
+                                .contentType("application/json").content("""
+                                {"currentPassword":"Demo1234","newPassword":"Changed123","confirmPassword":"Changed123"}
+                                """)).andExpect(status().isOk());
+            }
+
+            closed.get(5, TimeUnit.SECONDS);
+            assertThat(chat.isConnected()).isFalse();
+            for (var session : List.of(first, second)) {
+                mvc.perform(get("/api/users/me").header("Authorization", "Bearer " + session.accessToken()))
+                        .andExpect(status().isUnauthorized());
+                assertThatThrownBy(() -> tokens.refresh(session.refreshToken())).isInstanceOf(ResponseStatusException.class);
+            }
+            mvc.perform(get("/api/users/me").header("Authorization", authorization)).andExpect(status().isOk());
+            login(student.getEmail(), "Changed123", false);
+        } finally {
+            client.stop();
+        }
+    }
+
+    private void updatePassword(Account student, boolean reset) {
+        if (reset) {
+            forgotPasswords.resetPassword(resetRequest(student));
+        } else {
+            changePasswords.changePassword(student.getId(),
+                    new ChangePasswordRequest("Demo1234", "Changed123", "Changed123"));
+        }
+    }
+
+    private Account createStudentWithPassword() {
+        return accounts.save(new Account("Student", UUID.randomUUID() + "@example.com",
+                encoder.encode("Demo1234"), AccountRole.STUDENT, AccountAccessStatus.ACTIVE, false));
+    }
+
+    private ResetPasswordRequest resetRequest(Account student) {
+        String email = student.getEmail();
+        String otp = otpService.issueOtp(email, OtpPurpose.FORGOT_PASSWORD);
+        var verified = forgotPasswords.verifyForgotPasswordOtp(new VerifyForgotPasswordOtpRequest(email, otp));
+        return new ResetPasswordRequest(verified.resetToken(), "Changed123", "Changed123");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void passwordRollbackKeepsExistingSessions(boolean reset) throws Exception {
+        Account student = createStudentWithPassword();
+        var first = tokens.issue(student);
+        var second = tokens.issue(student);
+        var closed = new CompletableFuture<Void>();
+        var client = new WebSocketStompClient(new StandardWebSocketClient());
+        client.start();
+        try {
+            var chat = connect(client, "Bearer " + first.accessToken(), closed);
+            transaction.executeWithoutResult(status -> {
+                updatePassword(student, reset);
+                entityManager.flush();
+                status.setRollbackOnly();
+            });
+            assertStillConnected(chat, closed);
+        } finally {
+            client.stop();
+        }
+
+        assertThat(accounts.findById(student.getId()).orElseThrow().getPasswordHash())
+                .isEqualTo(student.getPasswordHash());
+        for (var session : List.of(first, second)) {
+            mvc.perform(get("/api/users/me").header("Authorization", "Bearer " + session.accessToken()))
+                    .andExpect(status().isOk());
+            assertThat(tokens.refresh(session.refreshToken()).accessToken()).isNotBlank();
+        }
+    }
+
+    @Test
+    void logoutClosesOnlyTabsOfTheSameSession() throws Exception {
+        Account student = createStudentWithPassword();
+        var first = tokens.issue(student);
+        var other = tokens.issue(student);
+        var firstClosed = new CompletableFuture<Void>();
+        var secondClosed = new CompletableFuture<Void>();
+        var otherClosed = new CompletableFuture<Void>();
+        var client = new WebSocketStompClient(new StandardWebSocketClient());
+        client.start();
+        try {
+            connect(client, "Bearer " + first.accessToken(), firstClosed);
+            var rotated = tokens.refresh(first.refreshToken());
+            connect(client, "Bearer " + rotated.accessToken(), secondClosed);
+            var independent = connect(client, "Bearer " + other.accessToken(), otherClosed);
+
+            mvc.perform(post("/api/auth/logout").header("Origin", "http://localhost:3000")
+                            .cookie(new Cookie("refresh_token", rotated.refreshToken())))
+                    .andExpect(status().isNoContent());
+            mvc.perform(get("/api/users/me").header("Authorization", "Bearer " + first.accessToken()))
+                    .andExpect(status().isUnauthorized());
+            CompletableFuture.allOf(firstClosed, secondClosed).get(5, TimeUnit.SECONDS);
+            assertThat(tokens.refresh(other.refreshToken()).accessToken()).isNotBlank();
+            assertStillConnected(independent, otherClosed);
+        } finally {
+            client.stop();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void delayedPasswordCleanupPreservesNewLogin(boolean reset) throws Exception {
+        Account student = createStudentWithPassword();
+        var committed = new CompletableFuture<Void>();
+        var resume = new CompletableFuture<Void>();
+        var oldClosed = new CompletableFuture<Void>();
+        var newClosed = new CompletableFuture<Void>();
+        var client = new WebSocketStompClient(new StandardWebSocketClient());
+        client.start();
+        try {
+            connect(client, student, oldClosed);
+            var change = CompletableFuture.runAsync(() -> transaction.executeWithoutResult(status -> {
+                // Cho phiên mới đăng nhập sau commit, trước khi đóng các kết nối cũ.
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                        committed.complete(null);
+                        resume.orTimeout(15, TimeUnit.SECONDS).join();
+                    }
+                });
+                updatePassword(student, reset);
+            }));
+            committed.get(10, TimeUnit.SECONDS);
+            String freshToken = login(student.getEmail(), "Changed123", false);
+            var fresh = connect(client, freshToken, newClosed);
+            resume.complete(null);
+            change.get(10, TimeUnit.SECONDS);
+            oldClosed.get(5, TimeUnit.SECONDS);
+            mvc.perform(get("/api/users/me").header("Authorization", freshToken)).andExpect(status().isOk());
+            assertStillConnected(fresh, newClosed);
+        } finally {
+            resume.complete(null);
+            client.stop();
+        }
+    }
+
+    @Test
+    void chatOpenedDuringPasswordChangeClosesOnCommit() throws Exception {
+        Account student = createStudentWithPassword();
+        var closed = new CompletableFuture<Void>();
+        var client = new WebSocketStompClient(new StandardWebSocketClient());
+        client.start();
+        try {
+            var chat = transaction.execute(status -> {
+                updatePassword(student, false);
+                entityManager.flush();
+                try {
+                    return connect(client, student, closed);
+                } catch (Exception exception) {
+                    throw new AssertionError("Expected an active session before commit", exception);
+                }
+            });
+
+            closed.get(5, TimeUnit.SECONDS);
+            assertThat(chat.isConnected()).isFalse();
+        } finally {
+            client.stop();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void simultaneousLoginAndRefreshCannotKeepOldSessions(boolean reset) throws Exception {
+        Account student = createStudentWithPassword();
+        var existing = tokens.issue(student);
+        var sessions = transaction.execute(status -> {
+            updatePassword(student, reset);
+            // Hai luồng khác vẫn thấy mật khẩu cũ cho đến khi giao dịch được commit.
+            entityManager.flush();
+            var login = CompletableFuture.supplyAsync(() ->
+                    loginService.login(new LoginRequest(student.getEmail(), "Demo1234")).tokens());
+            var refresh = CompletableFuture.supplyAsync(() -> tokens.refresh(existing.refreshToken()));
+            return List.of(login.orTimeout(10, TimeUnit.SECONDS).join(), refresh.orTimeout(10, TimeUnit.SECONDS).join());
+        });
+
+        for (var session : sessions) {
+            mvc.perform(get("/api/users/me").header("Authorization", "Bearer " + session.accessToken()))
+                    .andExpect(status().isUnauthorized());
+            assertThatThrownBy(() -> tokens.refresh(session.refreshToken())).isInstanceOf(ResponseStatusException.class);
+        }
+        login(student.getEmail(), "Changed123", false);
     }
 
     @Test
@@ -451,10 +668,20 @@ class AdminUserIntegrationTest {
         assertThat(saved.isActive()).isFalse();
     }
 
+    private void assertStillConnected(StompSession chat, CompletableFuture<Void> closed) {
+        assertThatThrownBy(() -> closed.get(500, TimeUnit.MILLISECONDS)).isInstanceOf(TimeoutException.class);
+        assertThat(chat.isConnected()).isTrue();
+    }
+
     private StompSession connect(WebSocketStompClient client, Account account,
                                  CompletableFuture<Void> closed) throws Exception {
+        return connect(client, bearer(account), closed);
+    }
+
+    private StompSession connect(WebSocketStompClient client, String authorization,
+                                 CompletableFuture<Void> closed) throws Exception {
         StompHeaders headers = new StompHeaders();
-        headers.set("Authorization", bearer(account));
+        headers.set("Authorization", authorization);
         String url = "ws://localhost:" + port + "/chat-websocket/websocket";
         return client.connectAsync(url, new WebSocketHttpHeaders(), headers, new StompSessionHandlerAdapter() {
             @Override
@@ -500,7 +727,7 @@ class AdminUserIntegrationTest {
     }
 
     private String bearer(Account account) {
-        return "Bearer " + jwt.generateAccessToken(account);
+        return "Bearer " + tokens.issue(account).accessToken();
     }
 
     private void updateStatus(Account account, String status, int expected) throws Exception {

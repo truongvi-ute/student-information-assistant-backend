@@ -45,7 +45,7 @@ class StompAuthenticationInterceptorTest {
     void preSend_ConnectValidStudentToken_SetsPrincipal() {
         UUID userId = UUID.randomUUID();
         Account student = mockAccount(userId, AccountRole.STUDENT, AccountAccessStatus.ACTIVE, false);
-        when(jwtService.extractUserId("valid-token")).thenReturn(userId);
+        when(jwtService.parseAccessToken("valid-token")).thenReturn(new JwtService.AccessSession(userId, "family"));
         when(accountRepository.findById(userId)).thenReturn(Optional.of(student));
 
         StompHeaderAccessor accessor = StompHeaderAccessor.create(StompCommand.CONNECT);
@@ -64,7 +64,7 @@ class StompAuthenticationInterceptorTest {
     void preSend_ConnectBlockedOrPasswordChangeRequired_ThrowsAccessDenied() {
         UUID blockedId = UUID.randomUUID();
         Account blocked = mockAccount(blockedId, AccountRole.STUDENT, AccountAccessStatus.BLOCKED, false);
-        when(jwtService.extractUserId("blocked-token")).thenReturn(blockedId);
+        when(jwtService.parseAccessToken("blocked-token")).thenReturn(new JwtService.AccessSession(blockedId, "family"));
         when(accountRepository.findById(blockedId)).thenReturn(Optional.of(blocked));
 
         StompHeaderAccessor blockedAccessor = StompHeaderAccessor.create(StompCommand.CONNECT);
@@ -76,7 +76,7 @@ class StompAuthenticationInterceptorTest {
 
         UUID advisorId = UUID.randomUUID();
         Account advisor = mockAccount(advisorId, AccountRole.ADVISOR, AccountAccessStatus.ACTIVE, true);
-        when(jwtService.extractUserId("advisor-token")).thenReturn(advisorId);
+        when(jwtService.parseAccessToken("advisor-token")).thenReturn(new JwtService.AccessSession(advisorId, "family"));
         when(accountRepository.findById(advisorId)).thenReturn(Optional.of(advisor));
 
         StompHeaderAccessor advisorAccessor = StompHeaderAccessor.create(StompCommand.CONNECT);
@@ -136,7 +136,7 @@ class StompAuthenticationInterceptorTest {
     void preSend_StompFrameValidToken_SetsPrincipal() {
         UUID userId = UUID.randomUUID();
         Account student = mockAccount(userId, AccountRole.STUDENT, AccountAccessStatus.ACTIVE, false);
-        when(jwtService.extractUserId("stomp-token")).thenReturn(userId);
+        when(jwtService.parseAccessToken("stomp-token")).thenReturn(new JwtService.AccessSession(userId, "family"));
         when(accountRepository.findById(userId)).thenReturn(Optional.of(student));
 
         StompHeaderAccessor accessor = StompHeaderAccessor.create(StompCommand.STOMP);

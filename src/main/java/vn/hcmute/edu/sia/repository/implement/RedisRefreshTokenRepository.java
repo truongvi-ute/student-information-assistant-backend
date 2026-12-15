@@ -1,6 +1,10 @@
 package vn.hcmute.edu.sia.repository.implement;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -24,7 +28,7 @@ public class RedisRefreshTokenRepository implements RefreshTokenRepository {
             if redis.call('EXISTS', KEYS[1]) == 1 or redis.call('EXISTS', KEYS[2]) == 1 then
                 return 0
             end
-            redis.call('SET', KEYS[2], 'ACTIVE', 'PX', ARGV[1])
+            redis.call('SET', KEYS[2], ARGV[5], 'PX', ARGV[1])
             redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
             redis.call('SADD', KEYS[3], ARGV[4])
             redis.call('PEXPIRE', KEYS[3], ARGV[1])
@@ -40,12 +44,12 @@ public class RedisRefreshTokenRepository implements RefreshTokenRepository {
             local familyStatus = redis.call('GET', familyKey)
             if status == 'USED' then
                 local familyTtl = redis.call('PTTL', familyKey)
-                if familyStatus == 'ACTIVE' and familyTtl > 0 then
+                if familyStatus == ARGV[6] and familyTtl > 0 then
                     redis.call('SET', familyKey, 'REVOKED', 'PX', familyTtl)
                 end
                 return 2
             end
-            if status ~= 'ACTIVE' or familyStatus ~= 'ACTIVE' then return 0 end
+            if status ~= 'ACTIVE' or familyStatus ~= ARGV[6] then return 0 end
             if accountId ~= ARGV[2] or familyId ~= ARGV[3] then return 0 end
             if redis.call('EXISTS', KEYS[2]) == 1 then return 0 end
             if tonumber(absoluteExpiry) <= tonumber(ARGV[4]) then
@@ -91,6 +95,7 @@ public class RedisRefreshTokenRepository implements RefreshTokenRepository {
             String tokenHash,
             UUID accountId,
             String familyId,
+            String passwordHash,
             long absoluteExpirationMillis,
             Duration idleTtl,
             Duration absoluteTtl
@@ -102,7 +107,8 @@ public class RedisRefreshTokenRepository implements RefreshTokenRepository {
                 String.valueOf(absoluteTtl.toMillis()),
                 tokenValue,
                 String.valueOf(idleTtl.toMillis()),
-                familyId
+                familyId,
+                activeFamily(familyId, passwordHash)
         );
         return Long.valueOf(1).equals(result);
     }
@@ -136,6 +142,7 @@ public class RedisRefreshTokenRepository implements RefreshTokenRepository {
             String oldTokenHash,
             String newTokenHash,
             RefreshTokenRecord currentToken,
+            String passwordHash,
             Duration newTokenTtl,
             long nowMillis
     ) {
@@ -146,7 +153,8 @@ public class RedisRefreshTokenRepository implements RefreshTokenRepository {
                 currentToken.accountId().toString(),
                 currentToken.familyId(),
                 String.valueOf(nowMillis),
-                String.valueOf(newTokenTtl.toMillis())
+                String.valueOf(newTokenTtl.toMillis()),
+                activeFamily(currentToken.familyId(), passwordHash)
         );
 
         if (Long.valueOf(1).equals(result)) {
@@ -156,6 +164,11 @@ public class RedisRefreshTokenRepository implements RefreshTokenRepository {
             return RotationResult.REUSED;
         }
         return RotationResult.INVALID;
+    }
+
+    @Override
+    public boolean isFamilyActive(String familyId, String passwordHash) {
+        return activeFamily(familyId, passwordHash).equals(redisTemplate.opsForValue().get(familyKey(familyId)));
     }
 
     @Override
@@ -173,6 +186,17 @@ public class RedisRefreshTokenRepository implements RefreshTokenRepository {
                 List.of(accountFamiliesKey(accountId)),
                 FAMILY_PREFIX
         );
+    }
+
+    // Phiên chỉ có hiệu lực với mật khẩu đã tạo ra nó. Không lưu passwordHash trong Redis.
+    private String activeFamily(String familyId, String passwordHash) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest((familyId + ":" + passwordHash).getBytes(StandardCharsets.UTF_8));
+            return "ACTIVE|" + HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("SHA-256 is unavailable.", exception);
+        }
     }
 
     private String activeValue(UUID accountId, String familyId, long absoluteExpirationMillis) {

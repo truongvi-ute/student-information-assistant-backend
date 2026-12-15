@@ -56,7 +56,6 @@ import vn.hcmute.edu.sia.exception.DuplicateDocumentException;
 import vn.hcmute.edu.sia.repository.AccountRepository;
 import vn.hcmute.edu.sia.repository.DocumentRagRequestRepository;
 import vn.hcmute.edu.sia.repository.DocumentRepository;
-import vn.hcmute.edu.sia.security.JwtService;
 import vn.hcmute.edu.sia.service.implement.RustFsDocumentStorageService;
 import vn.hcmute.edu.sia.validation.DocumentUploadValidator;
 
@@ -101,7 +100,7 @@ class DocumentRagRequestPostgresIntegrationTest {
     @Autowired private DocumentFolderService folderService;
     @Autowired private DocumentRagStatusService ragStatusService;
     @Autowired private WebApplicationContext context;
-    @Autowired private JwtService jwt;
+    @Autowired private RefreshTokenService tokens;
 
     @MockitoBean private DocumentStorageService documentStorageService;
     @MockitoBean private AiServiceClient aiServiceClient;
@@ -333,7 +332,7 @@ class DocumentRagRequestPostgresIntegrationTest {
     private int uploadStatus(MockMvc mvc, Account owner, String filename) throws Exception {
         var result = mvc.perform(multipart("/api/documents")
                 .file(pdf(filename)).param("title", "Quy chế").param("description", "Mô tả")
-                .header("Authorization", "Bearer " + jwt.generateAccessToken(owner)));
+                .header("Authorization", "Bearer " + tokens.issue(owner).accessToken()));
         if (result.andReturn().getResponse().getStatus() == 409) {
             result.andExpect(jsonPath("$.code").value("DOCUMENT_DUPLICATE"))
                     .andExpect(jsonPath("$.message").value("A document with the same content already exists"))
@@ -426,12 +425,12 @@ class DocumentRagRequestPostgresIntegrationTest {
     @Test
     void pendingLegacyDraftCanBeReviewedRejectedAndFixedButNotApproved() throws Exception {
         MockMvc mvc = MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).build();
-        String adminToken = "Bearer " + jwt.generateAccessToken(admin);
+        String adminToken = "Bearer " + tokens.issue(admin).accessToken();
         Document old = documentRepository.saveAndFlush(new Document(
                 advisor, "Old", null, true, "old.pdf", "draft/old.pdf", "application/pdf", 10, "a".repeat(64)
         ));
         mvc.perform(post("/api/document-requests/documents/{id}", old.getId())
-                        .header("Authorization", "Bearer " + jwt.generateAccessToken(advisor)))
+                        .header("Authorization", "Bearer " + tokens.issue(advisor).accessToken()))
                 .andExpect(status().isBadRequest());
         assertThat(requestRepository.count()).isZero();
         UUID id = requestRepository.saveAndFlush(new DocumentRagRequest(old, advisor)).getId();
@@ -455,7 +454,7 @@ class DocumentRagRequestPostgresIntegrationTest {
         for (Account account : List.of(admin, student)) {
             mvc.perform(multipart("/api/documents").file(pdf("rules.pdf"))
                             .param("title", "Rules").param("description", "Valid")
-                            .header("Authorization", "Bearer " + jwt.generateAccessToken(account)))
+                            .header("Authorization", "Bearer " + tokens.issue(account).accessToken()))
                     .andExpect(status().isForbidden());
         }
         verify(documentStorageService, never()).store(any(), any());
@@ -464,7 +463,7 @@ class DocumentRagRequestPostgresIntegrationTest {
     @Test
     void uploadAndEditRequireTrimmedDescriptionUpTo2000Characters() throws Exception {
         MockMvc mvc = MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).build();
-        String token = "Bearer " + jwt.generateAccessToken(advisor);
+        String token = "Bearer " + tokens.issue(advisor).accessToken();
         var file = pdf("rules.pdf");
         String description = "Đ".repeat(1999) + "📚";
         for (String value : new String[]{null, "", "   ", "\u00a0\u2007", "\u0085", description + "x"}) {

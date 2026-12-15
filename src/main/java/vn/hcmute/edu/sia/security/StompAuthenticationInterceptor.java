@@ -82,17 +82,22 @@ public class StompAuthenticationInterceptor implements ChannelInterceptor {
         String token = authorization.substring(BEARER_PREFIX.length());
 
         Account account;
+        var attributes = accessor.getSessionAttributes();
         try {
-            UUID accountId = jwtService.extractUserId(token);
+            var session = jwtService.parseAccessToken(token);
+            UUID accountId = session.accountId();
             // Gắn ID trước khi đọc trạng thái để không bỏ sót phiên đang kết nối lúc Admin khóa.
-            var attributes = accessor.getSessionAttributes();
-            if (attributes != null && attributes.putIfAbsent(ChatSessionRegistry.ACCOUNT_ID, accountId) != null) {
-                throw new AccessDeniedException("STOMP session already connected.");
+            if (attributes != null) {
+                if (attributes.putIfAbsent(ChatSessionRegistry.ACCOUNT_ID, accountId) != null) {
+                    throw new AccessDeniedException("STOMP session already connected.");
+                }
+                attributes.put(ChatSessionRegistry.FAMILY_ID, session.familyId());
             }
             account = accountRepository.findById(accountId)
                     .orElseThrow(() ->
                             new AccessDeniedException("Account not found.")
                     );
+            jwtService.validateSession(session, account);
         } catch (JwtException | IllegalArgumentException exception) {
             throw new AccessDeniedException("Invalid bearer token.");
         }
@@ -115,6 +120,9 @@ public class StompAuthenticationInterceptor implements ChannelInterceptor {
         }
 
         AccountPrincipal principal = new AccountPrincipal(account);
+        if (attributes != null) {
+            attributes.put(ChatSessionRegistry.PRINCIPAL, principal);
+        }
 
         var authentication =
                 new UsernamePasswordAuthenticationToken(

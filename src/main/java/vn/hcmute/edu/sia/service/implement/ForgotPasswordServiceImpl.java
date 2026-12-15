@@ -26,10 +26,10 @@ import vn.hcmute.edu.sia.enums.OtpVerificationStatus;
 import vn.hcmute.edu.sia.exception.OtpVerificationLockedException;
 import vn.hcmute.edu.sia.repository.AccountRepository;
 import vn.hcmute.edu.sia.repository.PasswordResetTokenRepository;
+import vn.hcmute.edu.sia.security.ChatSessionRegistry;
 import vn.hcmute.edu.sia.service.EmailService;
 import vn.hcmute.edu.sia.service.ForgotPasswordService;
 import vn.hcmute.edu.sia.service.OtpService;
-import vn.hcmute.edu.sia.service.RefreshTokenService;
 import vn.hcmute.edu.sia.validation.PasswordPolicy;
 import vn.hcmute.edu.sia.util.EmailNormalizer;
 
@@ -46,7 +46,7 @@ public class ForgotPasswordServiceImpl implements ForgotPasswordService {
     private final EmailService emailService;
     private final PasswordEncoder passwordEncoder;
     private final SecureRandom secureRandom;
-    private final RefreshTokenService refreshTokenService;
+    private final ChatSessionRegistry chatSessions;
 
     public ForgotPasswordServiceImpl(
             AccountRepository accountRepository,
@@ -54,14 +54,14 @@ public class ForgotPasswordServiceImpl implements ForgotPasswordService {
             OtpService otpService,
             EmailService emailService,
             PasswordEncoder passwordEncoder,
-            RefreshTokenService refreshTokenService
+            ChatSessionRegistry chatSessions
     ) {
         this.accountRepository = accountRepository;
         this.passwordResetTokenRepository = passwordResetTokenRepository;
         this.otpService = otpService;
         this.emailService = emailService;
         this.passwordEncoder = passwordEncoder;
-        this.refreshTokenService = refreshTokenService;
+        this.chatSessions = chatSessions;
         this.secureRandom = new SecureRandom();
     }
 
@@ -196,7 +196,7 @@ public class ForgotPasswordServiceImpl implements ForgotPasswordService {
         account.resetPassword(passwordHash);
 
         accountRepository.save(account);
-        refreshTokenService.revokeAll(account.getId());
+        chatSessions.closeAfterCommit(account.getId(), passwordHash);
         passwordResetTokenRepository.delete(hashedResetToken);
         otpService.invalidateOtp(email, OtpPurpose.FORGOT_PASSWORD);
 
