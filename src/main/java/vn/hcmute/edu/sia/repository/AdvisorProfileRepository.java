@@ -10,10 +10,13 @@ import org.springframework.data.repository.query.Param;
 import vn.hcmute.edu.sia.entity.AdvisorProfile;
 import vn.hcmute.edu.sia.enums.AccountAccessStatus;
 import vn.hcmute.edu.sia.enums.AccountRole;
+import vn.hcmute.edu.sia.enums.CatalogStatus;
 
 public interface AdvisorProfileRepository extends JpaRepository<AdvisorProfile, UUID> {
 
     boolean existsByAccount_Id(UUID accountId);
+
+    boolean existsByAccount_IdAndDepartment_Status(UUID accountId, CatalogStatus status);
 
     @Query("""
             SELECT profile

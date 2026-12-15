@@ -21,6 +21,8 @@ public interface ChatService {
 
     ChatHistoryResponse getHistory(UUID currentUserId, UUID contactId, int page, int size);
 
+    boolean hasVisibleConversation(UUID studentId, UUID advisorId);
+
     List<ChatConversationResponse> getConversations(UUID currentUserId);
 
     ClearConversationResponse clearConversation(UUID actorId, String conversationId, Instant expectedClearedAt);

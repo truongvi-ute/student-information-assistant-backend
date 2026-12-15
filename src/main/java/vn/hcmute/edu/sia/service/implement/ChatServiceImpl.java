@@ -253,6 +253,16 @@ public class ChatServiceImpl implements ChatService {
     }
 
     @Override
+    public boolean hasVisibleConversation(UUID studentId, UUID advisorId) {
+        return conversationRepository.findByStudentIdAndAdvisorIdAndConversationType(
+                        studentId.toString(), advisorId.toString(), "ADVISOR")
+                .filter(conv -> conv.getDeletedAt() == null)
+                .filter(conv -> conv.getAdvisorClearedAt() == null
+                        || mongoTemplate.exists(new Query(visibleHistoryCriteria(conv, advisorId)), ChatMessage.class))
+                .isPresent();
+    }
+
+    @Override
     public List<ChatConversationResponse> getConversations(UUID currentUserId) {
         Account currentUser = accountRepository.findById(currentUserId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Account not found"));
@@ -555,12 +565,8 @@ public class ChatServiceImpl implements ChatService {
         Instant myLastReadAt = isStudent ? conv.getStudentLastReadAt() : conv.getAdvisorLastReadAt();
         Instant partnerLastReadAt = isStudent ? conv.getAdvisorLastReadAt() : conv.getStudentLastReadAt();
 
-        Criteria visibleCriteria = visibleForUserCriteria(currentUserId)
-                .and("conversation_id").is(conv.getId());
+        Criteria visibleCriteria = visibleHistoryCriteria(conv, currentUserId);
         Instant clearedAt = conv.clearedAtFor(currentUserId);
-        if (clearedAt != null) {
-            visibleCriteria.and("created_at").gt(clearedAt);
-        }
         Query historyQuery = new Query(visibleCriteria)
                 .with(Sort.by(Sort.Order.desc("created_at"), Sort.Order.desc("_id")))
                 .skip((long) page * size)
@@ -1084,6 +1090,16 @@ public class ChatServiceImpl implements ChatService {
             }
         }
         return previewMap;
+    }
+
+    private static Criteria visibleHistoryCriteria(DirectConversation conv, UUID currentUserId) {
+        Criteria visibleCriteria = visibleForUserCriteria(currentUserId)
+                .and("conversation_id").is(conv.getId());
+        Instant clearedAt = conv.clearedAtFor(currentUserId);
+        if (clearedAt != null) {
+            visibleCriteria.and("created_at").gt(clearedAt);
+        }
+        return visibleCriteria;
     }
 
     private static Criteria visibleForUserCriteria(UUID viewerId) {

@@ -29,7 +29,6 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
-import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.context.WebApplicationContext;
 import org.springframework.web.server.ResponseStatusException;
@@ -57,6 +56,7 @@ import vn.hcmute.edu.sia.exception.DuplicateDocumentException;
 import vn.hcmute.edu.sia.repository.AccountRepository;
 import vn.hcmute.edu.sia.repository.DocumentRagRequestRepository;
 import vn.hcmute.edu.sia.repository.DocumentRepository;
+import vn.hcmute.edu.sia.service.implement.RustFsBucket;
 import vn.hcmute.edu.sia.service.implement.RustFsDocumentStorageService;
 import vn.hcmute.edu.sia.validation.DocumentUploadValidator;
 
@@ -305,8 +305,9 @@ class DocumentRagRequestPostgresIntegrationTest {
     @Test
     void concurrentUploadsWithDifferentNamesAndOwnersKeepOnlyOneFile() throws Exception {
         MockMvc mvc = MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).build();
-        var storage = new RustFsDocumentStorageService(mock(S3Client.class), new DocumentUploadValidator());
-        ReflectionTestUtils.setField(storage, "bucketName", "test-documents");
+        S3Client client = mock(S3Client.class);
+        var storage = new RustFsDocumentStorageService(
+                client, new DocumentUploadValidator(), new RustFsBucket(client, "test-documents"));
         var firstFile = storage.store(pdf("first.pdf"), "application/pdf");
         var secondFile = storage.store(pdf("second.pdf"), "application/pdf");
         assertThat(firstFile.checksumSha256()).isEqualTo(secondFile.checksumSha256());
