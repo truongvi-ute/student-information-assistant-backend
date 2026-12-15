@@ -2,6 +2,8 @@ package vn.hcmute.edu.sia.exception;
 
 import java.time.OffsetDateTime;
 
+import jakarta.servlet.http.HttpServletRequest;
+
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -47,8 +49,11 @@ public class GlobalExceptionHandler {
 
         @ExceptionHandler(MaxUploadSizeExceededException.class)
         public ResponseEntity<ApiErrorResponse> handleMaxUploadSizeExceeded(
-                MaxUploadSizeExceededException exception
+                MaxUploadSizeExceededException exception, HttpServletRequest request
         ) {
+                if ("/api/users/me/avatar".equals(request.getServletPath())) {
+                        return buildErrorResponse(HttpStatus.PAYLOAD_TOO_LARGE, "Avatar size must not exceed 2 MiB.");
+                }
                 return buildErrorResponse(
                         HttpStatus.PAYLOAD_TOO_LARGE,
                         "Document size must not exceed 20 MiB."
