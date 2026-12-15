@@ -1,5 +1,6 @@
 package vn.hcmute.edu.sia.security;
 
+import java.util.Set;
 import java.util.UUID;
 
 import org.springframework.messaging.Message;
@@ -24,6 +25,11 @@ import vn.hcmute.edu.sia.repository.AccountRepository;
 public class StompAuthenticationInterceptor implements ChannelInterceptor {
 
     private static final String BEARER_PREFIX = "Bearer ";
+    private static final String NOTIFICATIONS = "/user/queue/notifications";
+    private static final Set<String> CHAT_QUEUES = Set.of(
+            "/user/queue/messages", "/user/queue/read-receipts", "/user/queue/message-changes",
+            "/user/queue/conversation-cleared", "/user/queue/errors"
+    );
 
     private final JwtService jwtService;
     private final AccountRepository accountRepository;
@@ -63,7 +69,7 @@ public class StompAuthenticationInterceptor implements ChannelInterceptor {
                 return message;
             }
             if (command == StompCommand.SUBSCRIBE) {
-                if (destination == null || !destination.startsWith("/user/queue/") || destination.contains("..")) {
+                if (destination == null || (!NOTIFICATIONS.equals(destination) && !CHAT_QUEUES.contains(destination))) {
                     throw new AccessDeniedException("Invalid STOMP SUBSCRIBE destination.");
                 }
                 return message;
@@ -106,16 +112,9 @@ public class StompAuthenticationInterceptor implements ChannelInterceptor {
             throw new AccessDeniedException("Account is blocked.");
         }
 
-        if (account.getRole() == AccountRole.ADVISOR && account.isPasswordChangeRequired()) {
+        if (account.getRole() != AccountRole.STUDENT && account.isPasswordChangeRequired()) {
             throw new AccessDeniedException(
-                    "Password change is required before connecting to chat."
-            );
-        }
-
-        if (account.getRole() != AccountRole.ADVISOR
-                && account.getRole() != AccountRole.STUDENT) {
-            throw new AccessDeniedException(
-                    "Only advisors and students can use chat."
+                    "Password change is required before connecting."
             );
         }
 
@@ -144,21 +143,28 @@ public class StompAuthenticationInterceptor implements ChannelInterceptor {
 
         boolean isAdvisor = false;
         boolean isStudent = false;
+        boolean isAdmin = false;
         for (GrantedAuthority authority : authentication.getAuthorities()) {
             String role = authority.getAuthority();
             if ("ROLE_ADVISOR".equals(role)) {
                 isAdvisor = true;
             } else if ("ROLE_STUDENT".equals(role)) {
                 isStudent = true;
+            } else if ("ROLE_ADMIN".equals(role)) {
+                isAdmin = true;
             }
         }
 
-        if (!isAdvisor && !isStudent) {
-            throw new AccessDeniedException("Only advisors and students can use chat.");
+        if ((isAdmin || isAdvisor) && principal.isPasswordChangeRequired()) {
+            throw new AccessDeniedException("Password change is required before using WebSocket.");
         }
 
-        if (isAdvisor && principal.isPasswordChangeRequired()) {
-            throw new AccessDeniedException("Password change is required before using chat.");
+        if (accessor.getCommand() == StompCommand.SUBSCRIBE && NOTIFICATIONS.equals(accessor.getDestination())) {
+            if (!isAdmin && !isAdvisor) {
+                throw new AccessDeniedException("Only admins and advisors can receive document notifications.");
+            }
+        } else if (!isAdvisor && !isStudent) {
+            throw new AccessDeniedException("Only advisors and students can use chat.");
         }
     }
 }
