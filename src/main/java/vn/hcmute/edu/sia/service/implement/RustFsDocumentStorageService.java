@@ -15,7 +15,6 @@ import java.util.UUID;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
@@ -25,10 +24,8 @@ import lombok.RequiredArgsConstructor;
 import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
-import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
-import software.amazon.awssdk.services.s3.model.HeadBucketRequest;
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.model.S3Exception;
@@ -47,15 +44,15 @@ public class RustFsDocumentStorageService implements DocumentStorageService {
 
     private final S3Client s3Client;
     private final DocumentUploadValidator documentUploadValidator;
-
-    @Value("${app.storage.rustfs.bucket}")
-    private String bucketName;
-
-    private volatile boolean bucketReady;
+    private final RustFsBucket bucket;
 
     @Override
     public StoredDocumentFile store(MultipartFile file, String mimeType) throws IOException {
-        ensureBucketExists();
+        try {
+            bucket.ensureExists();
+        } catch (SdkException exception) {
+            throw new DocumentStorageException("RustFS bucket is unavailable", exception);
+        }
 
         String originalFilename = documentUploadValidator.getSafeFilename(
                 file.getOriginalFilename()
@@ -77,7 +74,7 @@ public class RustFsDocumentStorageService implements DocumentStorageService {
 
             String checksumSha256 = calculateSha256(temporaryFile);
             PutObjectRequest putRequest = PutObjectRequest.builder()
-                    .bucket(bucketName)
+                    .bucket(bucket.name())
                     .key(storagePath)
                     .contentType(mimeType)
                     .metadata(Map.of("sha256", checksumSha256))
@@ -118,7 +115,7 @@ public class RustFsDocumentStorageService implements DocumentStorageService {
 
         try {
             return s3Client.getObjectAsBytes(GetObjectRequest.builder()
-                            .bucket(bucketName)
+                            .bucket(bucket.name())
                             .key(storagePath.strip())
                             .build())
                     .asByteArray();
@@ -157,7 +154,7 @@ public class RustFsDocumentStorageService implements DocumentStorageService {
     public void delete(String storagePath) throws IOException {
         try {
             s3Client.deleteObject(DeleteObjectRequest.builder()
-                    .bucket(bucketName)
+                    .bucket(bucket.name())
                     .key(storagePath)
                     .build());
         } catch (SdkException exception) {
@@ -166,52 +163,6 @@ public class RustFsDocumentStorageService implements DocumentStorageService {
                     exception
             );
         }
-    }
-
-    private synchronized void ensureBucketExists() {
-        if (bucketReady) {
-            return;
-        }
-
-        try {
-            s3Client.headBucket(HeadBucketRequest.builder()
-                    .bucket(bucketName)
-                    .build());
-            bucketReady = true;
-            return;
-        } catch (S3Exception exception) {
-            if (exception.statusCode() != 404) {
-                throw new DocumentStorageException(
-                        "RustFS bucket could not be checked",
-                        exception
-                );
-            }
-        } catch (SdkException exception) {
-            throw new DocumentStorageException(
-                    "RustFS is unavailable",
-                    exception
-            );
-        }
-
-        try {
-            s3Client.createBucket(CreateBucketRequest.builder()
-                    .bucket(bucketName)
-                    .build());
-        } catch (S3Exception exception) {
-            if (exception.statusCode() != 409) {
-                throw new DocumentStorageException(
-                        "RustFS bucket could not be created",
-                        exception
-                );
-            }
-        } catch (SdkException exception) {
-            throw new DocumentStorageException(
-                    "RustFS bucket could not be created",
-                    exception
-            );
-        }
-
-        bucketReady = true;
     }
 
     private String calculateSha256(Path file) throws IOException {
@@ -233,7 +184,7 @@ public class RustFsDocumentStorageService implements DocumentStorageService {
     private void deleteObjectAfterFailedUpload(String storagePath, Exception originalException) {
         try {
             s3Client.deleteObject(DeleteObjectRequest.builder()
-                    .bucket(bucketName)
+                    .bucket(bucket.name())
                     .key(storagePath)
                     .build());
         } catch (SdkException cleanupException) {
