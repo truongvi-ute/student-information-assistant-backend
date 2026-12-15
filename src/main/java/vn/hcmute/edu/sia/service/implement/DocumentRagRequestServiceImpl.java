@@ -37,6 +37,7 @@ import vn.hcmute.edu.sia.repository.DocumentRepository;
 import vn.hcmute.edu.sia.service.AiServiceClient;
 import vn.hcmute.edu.sia.service.DocumentRagRequestService;
 import vn.hcmute.edu.sia.service.DocumentRagStatusService;
+import vn.hcmute.edu.sia.service.NotificationService;
 import java.util.Locale;
 import org.springframework.dao.DataIntegrityViolationException;
 import vn.hcmute.edu.sia.dto.request.CreateDocumentUpdateRequest;
@@ -54,6 +55,7 @@ public class DocumentRagRequestServiceImpl implements DocumentRagRequestService 
     private final DocumentStorageService documentStorageService;
     private final AiServiceClient aiServiceClient;
     private final DocumentRagStatusService documentRagStatusService;
+    private final NotificationService notificationService;
 
     @Value("${app.ai-service.callback-base-url:http://localhost:8080}")
     private String callbackBaseUrl = "http://localhost:8080";
@@ -171,6 +173,7 @@ public class DocumentRagRequestServiceImpl implements DocumentRagRequestService 
                 DocumentUploadValidator.requireDescription(lockedDocument.getDescription());
                 request.approve(admin);
                 lockedDocument.startRagProcessing();
+                notificationService.notifyReviewed(request);
                 scheduleIngestion(lockedDocument);
             }
             case UPDATE -> throw new ResponseStatusException(
@@ -180,6 +183,7 @@ public class DocumentRagRequestServiceImpl implements DocumentRagRequestService 
                 requireActiveDocument(lockedDocument, "Only active documents are eligible for DELETE");
                 request.approve(admin);
                 lockedDocument.archive();
+                notificationService.notifyReviewed(request);
                 scheduleVectorDeletion(lockedDocument.getId());
             }
         }
@@ -209,6 +213,7 @@ public class DocumentRagRequestServiceImpl implements DocumentRagRequestService 
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Document was not found"));
 
         request.reject(admin, reason);
+        notificationService.notifyReviewed(request);
     }
 
     @Override
@@ -283,6 +288,7 @@ public class DocumentRagRequestServiceImpl implements DocumentRagRequestService 
         try {
             DocumentRagRequest saved = requestRepository.save(request);
             requestRepository.flush();
+            notificationService.notifySubmitted(saved);
             return saved.getId();
         } catch (DataIntegrityViolationException exception) {
             if (isOnePendingConstraintViolation(exception)) {

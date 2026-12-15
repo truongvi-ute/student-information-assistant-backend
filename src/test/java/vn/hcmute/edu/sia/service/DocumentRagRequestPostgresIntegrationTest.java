@@ -50,6 +50,7 @@ import vn.hcmute.edu.sia.enums.AccountRole;
 import vn.hcmute.edu.sia.enums.DocumentLifecycleStatus;
 import vn.hcmute.edu.sia.enums.DocumentRequestStatus;
 import vn.hcmute.edu.sia.enums.DocumentRequestType;
+import vn.hcmute.edu.sia.enums.NotificationType;
 import vn.hcmute.edu.sia.enums.RagStatus;
 import vn.hcmute.edu.sia.exception.GlobalExceptionHandler;
 import vn.hcmute.edu.sia.exception.DuplicateDocumentException;
@@ -96,6 +97,7 @@ class DocumentRagRequestPostgresIntegrationTest {
     @Autowired private DocumentRepository documentRepository;
     @Autowired private DocumentRagRequestRepository requestRepository;
     @Autowired private DocumentRagRequestService requestService;
+    @Autowired private NotificationService notifications;
     @Autowired private DocumentService documentService;
     @Autowired private DocumentFolderService folderService;
     @Autowired private DocumentRagStatusService ragStatusService;
@@ -551,6 +553,7 @@ class DocumentRagRequestPostgresIntegrationTest {
         }
 
         assertThat(created).hasSize(1);
+        assertThat(notifications.countUnread(admin.getId())).isEqualTo(1);
         assertThat(errors).hasSize(1);
         assertThat(errors.getFirst())
                 .isInstanceOf(ResponseStatusException.class)
@@ -616,6 +619,8 @@ class DocumentRagRequestPostgresIntegrationTest {
         assertThat(winners).hasSize(1);
         assertThat(errors).hasSize(1);
         assertThat(requestService.getPendingRequests()).isEmpty();
+        assertThat(notifications.countUnread(advisor.getId())).isEqualTo(1);
+        assertThat(notifications.countUnread(otherAdvisor.getId())).isZero();
 
         GlobalExceptionHandler exceptionHandler = new GlobalExceptionHandler();
         Throwable loser = errors.getFirst();
@@ -652,6 +657,9 @@ class DocumentRagRequestPostgresIntegrationTest {
 
         UUID deleteReqId = requestService.createDeleteRequest(advisor.getId(), doc.getId());
 
+        var submitted = notifications.getNotifications(admin.getId(), 0, 1).getContent().getFirst();
+        assertThat(submitted.type()).isEqualTo(NotificationType.DOCUMENT_DELETE_REQUESTED);
+        assertThat(submitted.requestId()).isEqualTo(deleteReqId);
         assertThat(documentRepository.findRagEligibleDocumentIds())
                 .containsExactlyInAnyOrder(doc.getId(), remainingActiveDoc.getId());
         assertThat(documentService.getDocumentContent(student.getId(), doc.getId()).markdownContent()).isEqualTo("# Noi dung");
@@ -660,6 +668,9 @@ class DocumentRagRequestPostgresIntegrationTest {
 
         requestService.approveRequest(admin.getId(), deleteReqId);
 
+        var result = notifications.getNotifications(advisor.getId(), 0, 1).getContent().getFirst();
+        assertThat(result.type()).isEqualTo(NotificationType.DOCUMENT_DELETE_APPROVED);
+        assertThat(result.requestId()).isEqualTo(deleteReqId);
         Document archived = documentRepository.findById(doc.getId()).orElseThrow();
         assertThat(archived.getLifecycleStatus()).isEqualTo(DocumentLifecycleStatus.ARCHIVED);
         assertThat(archived.getRagStatus()).isEqualTo(RagStatus.DISABLED);
@@ -720,9 +731,15 @@ class DocumentRagRequestPostgresIntegrationTest {
 
         UUID addReqId = requestService.createAddRequest(advisor.getId(), draftDoc.getId());
         requestService.approveRequest(admin.getId(), addReqId);
+        var result = notifications.getNotifications(advisor.getId(), 0, 10).getContent().getFirst();
+        assertThat(result.type()).isEqualTo(NotificationType.DOCUMENT_ADD_APPROVED);
+        assertThat(result.requestId()).isEqualTo(addReqId);
+        assertThat(result.content()).isEqualTo("Tài liệu “" + draftDoc.getTitle() + "” đã được chuyển sang bước xử lý.");
         Document processingDoc = documentRepository.findById(draftDoc.getId()).orElseThrow();
         assertThat(processingDoc.getRagAttemptId()).isNotNull();
         ragStatusService.markReady(draftDoc.getId(), processingDoc.getRagAttemptId());
+        assertThat(notifications.countUnread(advisor.getId())).isEqualTo(1);
+        assertThat(notifications.getNotifications(advisor.getId(), 0, 10).getContent()).containsExactly(result);
 
         Document readyDoc = documentRepository.findById(draftDoc.getId()).orElseThrow();
         assertThat(readyDoc.getLifecycleStatus()).isEqualTo(DocumentLifecycleStatus.ACTIVE);

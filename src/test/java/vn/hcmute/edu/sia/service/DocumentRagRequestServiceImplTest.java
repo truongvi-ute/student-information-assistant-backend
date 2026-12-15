@@ -52,6 +52,7 @@ class DocumentRagRequestServiceImplTest {
     @Mock private DocumentStorageService documentStorageService;
     @Mock private AiServiceClient aiServiceClient;
     @Mock private DocumentRagStatusService documentRagStatusService;
+    @Mock private NotificationService notificationService;
     @Mock private Account advisor;
     @Mock private Account admin;
     @Mock private Document document;

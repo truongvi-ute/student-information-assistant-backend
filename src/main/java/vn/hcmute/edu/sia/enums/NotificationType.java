@@ -1,0 +1,9 @@
+package vn.hcmute.edu.sia.enums;
+
+public enum NotificationType {
+    DOCUMENT_ADD_REQUESTED,
+    DOCUMENT_DELETE_REQUESTED,
+    DOCUMENT_ADD_APPROVED,
+    DOCUMENT_DELETE_APPROVED,
+    DOCUMENT_REQUEST_REJECTED
+}

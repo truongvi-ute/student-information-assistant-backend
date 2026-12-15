@@ -88,6 +88,32 @@ class StompAuthenticationInterceptorTest {
     }
 
     @Test
+    void adminCanOnlySubscribeToNotifications() {
+        var admin = authFor(mockAccount(UUID.randomUUID(), AccountRole.ADMIN, AccountAccessStatus.ACTIVE, false));
+        var notifications = frame(StompCommand.SUBSCRIBE, "/user/queue/notifications", admin);
+        assertThat(interceptor.preSend(notifications, channel)).isSameAs(notifications);
+        assertThatThrownBy(() -> interceptor.preSend(frame(StompCommand.SEND, "/app/sendMessage", admin), channel))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> interceptor.preSend(frame(StompCommand.SUBSCRIBE, "/user/queue/messages", admin), channel))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> interceptor.preSend(frame(StompCommand.SUBSCRIBE, "/user/queue/*", admin), channel))
+                .isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test
+    void onlyAdvisorsWithChatAccessCanAlsoReceiveDocumentNotifications() {
+        var student = authFor(mockAccount(UUID.randomUUID(), AccountRole.STUDENT, AccountAccessStatus.ACTIVE, false));
+        var advisor = authFor(mockAccount(UUID.randomUUID(), AccountRole.ADVISOR, AccountAccessStatus.ACTIVE, false));
+        String destination = "/user/queue/notifications";
+        assertThat(interceptor.preSend(frame(StompCommand.SUBSCRIBE, destination, advisor), channel)).isNotNull();
+        assertThatThrownBy(() -> interceptor.preSend(frame(StompCommand.SUBSCRIBE, destination, student), channel))
+                .isInstanceOf(AccessDeniedException.class);
+        var pending = authFor(mockAccount(UUID.randomUUID(), AccountRole.ADVISOR, AccountAccessStatus.ACTIVE, true));
+        assertThatThrownBy(() -> interceptor.preSend(frame(StompCommand.SUBSCRIBE, destination, pending), channel))
+                .isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test
     @DisplayName("SEND chỉ cho phép tới /app/... với phiên đã xác thực")
     void preSend_SendDestinationAuthorization() {
         Account student = mockAccount(UUID.randomUUID(), AccountRole.STUDENT, AccountAccessStatus.ACTIVE, false);
