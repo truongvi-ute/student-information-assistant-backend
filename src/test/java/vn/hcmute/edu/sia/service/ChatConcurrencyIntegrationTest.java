@@ -563,6 +563,23 @@ class ChatConcurrencyIntegrationTest {
     }
 
     @Test
+    void advisorAvatarAccessFollowsVisibleConversationAfterClearAndRecall() {
+        assertThat(chatService.hasVisibleConversation(studentId, advisorId1)).isFalse();
+        String id = conversationRepository.insert(new DirectConversation(studentId, advisorId1)).getId();
+        Instant cutoff = Instant.parse("2026-12-01T08:00:00Z");
+        messageRepository.save(msgAt(id, studentId, AccountRole.STUDENT, "Tin cũ", cutoff));
+        assertThat(chatService.hasVisibleConversation(studentId, advisorId1)).isTrue();
+        assertThat(chatService.hasVisibleConversation(studentId, advisorId2)).isFalse();
+
+        serviceAt(cutoff).clearConversation(advisorId1, id, null);
+        assertThat(chatService.hasVisibleConversation(studentId, advisorId1)).isFalse();
+        UserMessage next = messageRepository.save(msgAt(id, studentId, AccountRole.STUDENT, "Tin mới", cutoff.plusMillis(1)));
+        assertThat(chatService.hasVisibleConversation(studentId, advisorId1)).isTrue();
+        serviceAt(cutoff.plusSeconds(1)).recallMessage(studentId, next.getId());
+        assertThat(chatService.hasVisibleConversation(studentId, advisorId1)).isFalse();
+    }
+
+    @Test
     void clearConversation_OnlyHidesThroughCutoffAndDoesNotMarkRead() {
         String id = conversationRepository.insert(new DirectConversation(studentId, advisorId1)).getId();
         Instant cutoff = Instant.parse("2026-12-01T08:00:00Z");
