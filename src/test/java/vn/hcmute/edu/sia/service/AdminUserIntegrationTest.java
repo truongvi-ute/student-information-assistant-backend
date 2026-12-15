@@ -48,7 +48,6 @@ import vn.hcmute.edu.sia.repository.AccountRepository;
 import vn.hcmute.edu.sia.repository.AdvisorProfileRepository;
 import vn.hcmute.edu.sia.repository.DepartmentRepository;
 import vn.hcmute.edu.sia.security.ChatSessionRegistry;
-import vn.hcmute.edu.sia.security.JwtService;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -91,7 +90,6 @@ class AdminUserIntegrationTest {
     @MockitoSpyBean private AdminUserService users;
     @MockitoSpyBean private ChatSessionRegistry chatSessions;
     @MockitoSpyBean private RefreshTokenService tokens;
-    @Autowired private JwtService jwt;
     @Autowired private PasswordEncoder encoder;
     @Autowired private TransactionTemplate transaction;
     @Value("${local.server.port}") private int port;
@@ -500,7 +498,7 @@ class AdminUserIntegrationTest {
     }
 
     private String bearer(Account account) {
-        return "Bearer " + jwt.generateAccessToken(account);
+        return "Bearer " + tokens.issue(account).accessToken();
     }
 
     private void updateStatus(Account account, String status, int expected) throws Exception {

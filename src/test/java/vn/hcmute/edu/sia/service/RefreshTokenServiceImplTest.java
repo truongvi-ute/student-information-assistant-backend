@@ -14,6 +14,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.server.ResponseStatusException;
 
+import io.jsonwebtoken.JwtException;
 import vn.hcmute.edu.sia.dto.internal.IssuedTokens;
 import vn.hcmute.edu.sia.entity.Account;
 import vn.hcmute.edu.sia.enums.AccountAccessStatus;
@@ -22,6 +23,7 @@ import vn.hcmute.edu.sia.repository.AccountRepository;
 import vn.hcmute.edu.sia.repository.RefreshTokenRepository;
 import vn.hcmute.edu.sia.repository.RefreshTokenRepository.RefreshTokenRecord;
 import vn.hcmute.edu.sia.repository.RefreshTokenRepository.RotationResult;
+import vn.hcmute.edu.sia.security.ChatSessionRegistry;
 import vn.hcmute.edu.sia.security.JwtService;
 import vn.hcmute.edu.sia.service.implement.RefreshTokenServiceImpl;
 
@@ -36,11 +38,12 @@ class RefreshTokenServiceImplTest {
     void setUp() {
         accountRepository = mock(AccountRepository.class);
         refreshTokenRepository = mock(RefreshTokenRepository.class);
-        jwtService = new JwtService("sia-backend-local-development-secret-key-2026", 900_000L);
+        jwtService = new JwtService("sia-backend-local-development-secret-key-2026", 900_000L, refreshTokenRepository);
         refreshTokenService = new RefreshTokenServiceImpl(
                 accountRepository,
                 refreshTokenRepository,
                 jwtService,
+                mock(ChatSessionRegistry.class),
                 604_800_000L,
                 2_592_000_000L
         );
@@ -59,7 +62,7 @@ class RefreshTokenServiceImplTest {
         );
         ReflectionTestUtils.setField(student, "id", accountId);
 
-        when(refreshTokenRepository.create(anyString(), eq(accountId), anyString(), anyLong(), any(), any()))
+        when(refreshTokenRepository.create(anyString(), eq(accountId), anyString(), eq("hash"), anyLong(), any(), any()))
                 .thenReturn(true);
         IssuedTokens issued = refreshTokenService.issue(student);
 
@@ -71,12 +74,17 @@ class RefreshTokenServiceImplTest {
         );
         when(refreshTokenRepository.find(anyString())).thenReturn(Optional.of(record));
         when(accountRepository.findById(accountId)).thenReturn(Optional.of(student));
-        when(refreshTokenRepository.rotate(anyString(), anyString(), eq(record), any(), anyLong()))
+        when(refreshTokenRepository.rotate(anyString(), anyString(), eq(record), eq("hash"), any(), anyLong()))
                 .thenReturn(RotationResult.ROTATED);
 
         IssuedTokens refreshed = refreshTokenService.refresh(issued.refreshToken());
 
-        assertNotNull(refreshed.accessToken());
+        when(refreshTokenRepository.isFamilyActive("family-1", "hash")).thenReturn(true);
+        var session = jwtService.parseAccessToken(refreshed.accessToken());
+        assertEquals(accountId, session.accountId());
+        jwtService.validateSession(session, student);
+        when(refreshTokenRepository.isFamilyActive("family-1", "hash")).thenReturn(false);
+        assertThrows(JwtException.class, () -> jwtService.validateSession(session, student));
         assertNotNull(refreshed.refreshToken());
         assertNotEquals(issued.refreshToken(), refreshed.refreshToken());
     }
@@ -94,7 +102,7 @@ class RefreshTokenServiceImplTest {
         );
         ReflectionTestUtils.setField(student, "id", accountId);
 
-        when(refreshTokenRepository.create(anyString(), eq(accountId), anyString(), anyLong(), any(), any()))
+        when(refreshTokenRepository.create(anyString(), eq(accountId), anyString(), eq("hash"), anyLong(), any(), any()))
                 .thenReturn(true);
         IssuedTokens issued = refreshTokenService.issue(student);
 
@@ -106,7 +114,7 @@ class RefreshTokenServiceImplTest {
         );
         when(refreshTokenRepository.find(anyString())).thenReturn(Optional.of(record));
         when(accountRepository.findById(accountId)).thenReturn(Optional.of(student));
-        when(refreshTokenRepository.rotate(anyString(), anyString(), eq(record), any(), anyLong()))
+        when(refreshTokenRepository.rotate(anyString(), anyString(), eq(record), eq("hash"), any(), anyLong()))
                 .thenReturn(RotationResult.REUSED);
 
         ResponseStatusException ex = assertThrows(
@@ -130,7 +138,7 @@ class RefreshTokenServiceImplTest {
         );
         ReflectionTestUtils.setField(advisor, "id", accountId);
 
-        when(refreshTokenRepository.create(anyString(), eq(accountId), anyString(), anyLong(), any(), any()))
+        when(refreshTokenRepository.create(anyString(), eq(accountId), anyString(), eq("hash"), anyLong(), any(), any()))
                 .thenReturn(true);
         IssuedTokens issued = refreshTokenService.issue(advisor);
 

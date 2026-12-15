@@ -9,6 +9,7 @@ public interface RefreshTokenRepository {
             String tokenHash,
             UUID accountId,
             String familyId,
+            String passwordHash,
             long absoluteExpirationMillis,
             Duration idleTtl,
             Duration absoluteTtl
@@ -20,9 +21,12 @@ public interface RefreshTokenRepository {
             String oldTokenHash,
             String newTokenHash,
             RefreshTokenRecord currentToken,
+            String passwordHash,
             Duration newTokenTtl,
             long nowMillis
     );
+
+    boolean isFamilyActive(String familyId, String passwordHash);
 
     void revokeFamily(String familyId);
 

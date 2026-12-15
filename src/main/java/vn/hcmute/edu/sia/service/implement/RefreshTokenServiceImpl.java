@@ -22,6 +22,7 @@ import vn.hcmute.edu.sia.repository.AccountRepository;
 import vn.hcmute.edu.sia.repository.RefreshTokenRepository;
 import vn.hcmute.edu.sia.repository.RefreshTokenRepository.RefreshTokenRecord;
 import vn.hcmute.edu.sia.repository.RefreshTokenRepository.RotationResult;
+import vn.hcmute.edu.sia.security.ChatSessionRegistry;
 import vn.hcmute.edu.sia.security.JwtService;
 import vn.hcmute.edu.sia.dto.internal.IssuedTokens;
 import vn.hcmute.edu.sia.service.RefreshTokenService;
@@ -35,6 +36,7 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
     private final AccountRepository accountRepository;
     private final RefreshTokenRepository refreshTokenRepository;
     private final JwtService jwtService;
+    private final ChatSessionRegistry chatSessions;
     private final Duration idleExpiration;
     private final Duration absoluteExpiration;
     private final SecureRandom secureRandom = new SecureRandom();
@@ -43,6 +45,7 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
             AccountRepository accountRepository,
             RefreshTokenRepository refreshTokenRepository,
             JwtService jwtService,
+            ChatSessionRegistry chatSessions,
             @Value("${jwt.refresh-token-idle-expiration}") long idleExpirationMillis,
             @Value("${jwt.refresh-token-absolute-expiration}") long absoluteExpirationMillis
     ) {
@@ -52,6 +55,7 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
         this.accountRepository = accountRepository;
         this.refreshTokenRepository = refreshTokenRepository;
         this.jwtService = jwtService;
+        this.chatSessions = chatSessions;
         this.idleExpiration = Duration.ofMillis(idleExpirationMillis);
         this.absoluteExpiration = Duration.ofMillis(absoluteExpirationMillis);
     }
@@ -69,13 +73,14 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
                     hash(rawToken),
                     account.getId(),
                     familyId,
+                    account.getPasswordHash(),
                     absoluteExpiry.toEpochMilli(),
                     cookieAndTokenTtl,
                     absoluteExpiration
             );
             if (created) {
                 return new IssuedTokens(
-                        jwtService.generateAccessToken(account),
+                        jwtService.generateAccessToken(account, familyId),
                         rawToken,
                         cookieAndTokenTtl
                 );
@@ -116,12 +121,13 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
         Duration nextTtl = min(idleExpiration, Duration.ofMillis(remainingMillis));
         String nextRawToken = generateToken();
         String nextTokenHash = hash(nextRawToken);
-        String accessToken = jwtService.generateAccessToken(account);
+        String accessToken = jwtService.generateAccessToken(account, currentToken.familyId());
 
         RotationResult result = refreshTokenRepository.rotate(
                 oldTokenHash,
                 nextTokenHash,
                 currentToken,
+                account.getPasswordHash(),
                 nextTtl,
                 nowMillis
         );
@@ -137,8 +143,10 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
         if (!isOpaqueTokenFormat(refreshToken)) {
             return;
         }
-        refreshTokenRepository.find(hash(refreshToken))
-                .ifPresent(token -> refreshTokenRepository.revokeFamily(token.familyId()));
+        refreshTokenRepository.find(hash(refreshToken)).ifPresent(token -> {
+            refreshTokenRepository.revokeFamily(token.familyId());
+            chatSessions.closeFamily(token.familyId());
+        });
     }
 
     @Override

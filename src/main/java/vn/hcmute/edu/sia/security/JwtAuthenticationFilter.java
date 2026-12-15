@@ -1,7 +1,6 @@
 package vn.hcmute.edu.sia.security;
 
 import java.io.IOException;
-import java.util.UUID;
 
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -63,10 +62,10 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             return;
         }
 
-        UUID accountId = jwtService.extractUserId(token);
+        var session = jwtService.parseAccessToken(token);
 
         Account account = accountRepository
-            .findById(accountId)
+            .findById(session.accountId())
             .orElse(null);
 
         if (account == null) {
@@ -77,6 +76,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             return;
         }
 
+        jwtService.validateSession(session, account);
         AccountPrincipal principal = new AccountPrincipal(account);
 
         UsernamePasswordAuthenticationToken authentication =
