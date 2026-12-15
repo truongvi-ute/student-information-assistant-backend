@@ -13,6 +13,8 @@ import org.springframework.messaging.simp.SimpMessageHeaderAccessor;
 import org.springframework.messaging.simp.SimpMessageType;
 import org.springframework.messaging.support.ChannelInterceptor;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.WebSocketHandler;
 import org.springframework.web.socket.WebSocketSession;
@@ -49,6 +51,25 @@ public class ChatSessionRegistry implements WebSocketHandlerDecoratorFactory, Ch
                 super.afterConnectionClosed(session, status);
             }
         };
+    }
+
+    public void closeAfterCommit(UUID accountId, String newPasswordHash) {
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                // Phiên đăng nhập bằng mật khẩu mới có thể đã kết nối trước khi callback chạy.
+                boolean closed = closeMatching(attributes -> {
+                    if (!accountId.equals(attributes.get(ACCOUNT_ID))) {
+                        return false;
+                    }
+                    return !(attributes.get(PRINCIPAL) instanceof AccountPrincipal principal)
+                            || !newPasswordHash.equals(principal.getPassword());
+                });
+                if (!closed) {
+                    log.warn("Some revoked chat connections could not be closed for account {}", accountId);
+                }
+            }
+        });
     }
 
     @Override

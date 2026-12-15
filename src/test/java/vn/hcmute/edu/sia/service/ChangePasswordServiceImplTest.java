@@ -18,24 +18,25 @@ import vn.hcmute.edu.sia.entity.Account;
 import vn.hcmute.edu.sia.enums.AccountAccessStatus;
 import vn.hcmute.edu.sia.enums.AccountRole;
 import vn.hcmute.edu.sia.repository.AccountRepository;
+import vn.hcmute.edu.sia.security.ChatSessionRegistry;
 import vn.hcmute.edu.sia.service.implement.ChangePasswordServiceImpl;
 
 class ChangePasswordServiceImplTest {
 
     private AccountRepository accountRepository;
     private PasswordEncoder passwordEncoder;
-    private RefreshTokenService refreshTokenService;
+    private ChatSessionRegistry chatSessions;
     private ChangePasswordServiceImpl changePasswordService;
 
     @BeforeEach
     void setUp() {
         accountRepository = mock(AccountRepository.class);
         passwordEncoder = new BCryptPasswordEncoder();
-        refreshTokenService = mock(RefreshTokenService.class);
+        chatSessions = mock(ChatSessionRegistry.class);
         changePasswordService = new ChangePasswordServiceImpl(
                 accountRepository,
                 passwordEncoder,
-                refreshTokenService
+                chatSessions
         );
     }
 
@@ -62,7 +63,7 @@ class ChangePasswordServiceImplTest {
         assertFalse(advisor.isPasswordChangeRequired());
         assertTrue(passwordEncoder.matches("NewPass2", advisor.getPasswordHash()));
         verify(accountRepository).save(advisor);
-        verify(refreshTokenService).revokeAll(accountId);
+        verify(chatSessions).closeAfterCommit(accountId, advisor.getPasswordHash());
     }
 
     @Test
@@ -86,7 +87,7 @@ class ChangePasswordServiceImplTest {
                         new ChangePasswordRequest("WrongPass1", "NewPass2", "NewPass2")
                 )
         );
-        verifyNoInteractions(refreshTokenService);
+        verifyNoInteractions(chatSessions);
     }
 
     @Test
@@ -118,6 +119,6 @@ class ChangePasswordServiceImplTest {
                         new ChangePasswordRequest("Current1", "Current1", "Current1")
                 )
         );
-        verifyNoInteractions(refreshTokenService);
+        verifyNoInteractions(chatSessions);
     }
 }

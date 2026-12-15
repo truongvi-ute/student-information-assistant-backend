@@ -31,6 +31,7 @@ import vn.hcmute.edu.sia.enums.OtpPurpose;
 import vn.hcmute.edu.sia.enums.OtpVerificationStatus;
 import vn.hcmute.edu.sia.repository.AccountRepository;
 import vn.hcmute.edu.sia.repository.PasswordResetTokenRepository;
+import vn.hcmute.edu.sia.security.ChatSessionRegistry;
 import vn.hcmute.edu.sia.service.implement.ForgotPasswordServiceImpl;
 
 class ForgotPasswordServiceImplTest {
@@ -40,7 +41,7 @@ class ForgotPasswordServiceImplTest {
     private OtpService otpService;
     private EmailService emailService;
     private PasswordEncoder passwordEncoder;
-    private RefreshTokenService refreshTokenService;
+    private ChatSessionRegistry chatSessions;
     private ForgotPasswordServiceImpl forgotPasswordService;
 
     @BeforeEach
@@ -50,7 +51,7 @@ class ForgotPasswordServiceImplTest {
         otpService = mock(OtpService.class);
         emailService = mock(EmailService.class);
         passwordEncoder = new BCryptPasswordEncoder();
-        refreshTokenService = mock(RefreshTokenService.class);
+        chatSessions = mock(ChatSessionRegistry.class);
 
         forgotPasswordService = new ForgotPasswordServiceImpl(
                 accountRepository,
@@ -58,7 +59,7 @@ class ForgotPasswordServiceImplTest {
                 otpService,
                 emailService,
                 passwordEncoder,
-                refreshTokenService
+                chatSessions
         );
     }
 
@@ -138,7 +139,7 @@ class ForgotPasswordServiceImplTest {
         assertTrue(passwordEncoder.matches("NewPass123", account.getPasswordHash()));
         assertFalse(account.isPasswordChangeRequired());
         verify(accountRepository).save(account);
-        verify(refreshTokenService).revokeAll(accountId);
+        verify(chatSessions).closeAfterCommit(accountId, account.getPasswordHash());
         verify(passwordResetTokenRepository).delete(expectedHash);
         verify(otpService).invalidateOtp("advisor@hcmute.edu.vn", OtpPurpose.FORGOT_PASSWORD);
     }
@@ -155,6 +156,7 @@ class ForgotPasswordServiceImplTest {
                 new ResetPasswordRequest("reset-token", "NewPass123", "NewPass123")
         ));
         verify(accountRepository, never()).save(any());
+        verifyNoInteractions(chatSessions);
         assertEquals("old-hash", account.getPasswordHash());
     }
 
