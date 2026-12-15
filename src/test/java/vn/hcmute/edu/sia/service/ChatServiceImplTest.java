@@ -41,7 +41,6 @@ import vn.hcmute.edu.sia.entity.AIConversation;
 import vn.hcmute.edu.sia.entity.AIMessage;
 import vn.hcmute.edu.sia.entity.Account;
 import vn.hcmute.edu.sia.entity.AdvisorProfile;
-import vn.hcmute.edu.sia.entity.ChatConversation;
 import vn.hcmute.edu.sia.entity.ChatMessage;
 import vn.hcmute.edu.sia.entity.Department;
 import vn.hcmute.edu.sia.entity.DirectConversation;
@@ -106,8 +105,10 @@ class ChatServiceImplTest {
         when(conversationRepository.findByStudentIdAndAdvisorIdAndConversationType(
                 studentId.toString(), advisorId.toString(), "ADVISOR"
         )).thenReturn(Optional.empty());
-        when(conversationRepository.insert(any(DirectConversation.class)))
-                .thenAnswer(inv -> inv.getArgument(0));
+        DirectConversation created = new DirectConversation(studentId, advisorId);
+        when(conversationRepository.insert(any(DirectConversation.class))).thenReturn(created);
+        when(mongoTemplate.findAndModify(any(Query.class), any(Update.class), eq(DirectConversation.class)))
+                .thenReturn(created);
         when(messageRepository.save(any(UserMessage.class)))
                 .thenAnswer(inv -> inv.getArgument(0));
 
@@ -122,9 +123,38 @@ class ChatServiceImplTest {
         assertThat(savedMsg.getSenderType()).isEqualTo(MessageSenderType.STUDENT);
         assertThat(savedMsg.getContent()).isEqualTo("Thầy ơi cho em hỏi lịch học");
 
-        verify(mongoTemplate).updateFirst(any(Query.class), any(Update.class), eq(ChatConversation.class));
+        verify(mongoTemplate).findAndModify(any(Query.class), any(Update.class), eq(DirectConversation.class));
         verify(messagingTemplate).convertAndSendToUser(eq("advisor@hcmute.edu.vn"), eq("/queue/messages"), any(ChatMessageEvent.class));
         verify(messagingTemplate).convertAndSendToUser(eq("student@hcmute.edu.vn"), eq("/queue/messages"), any(ChatMessageEvent.class));
+    }
+
+    @Test
+    void sendPrivateMessage_ClearedWhileSaving_DoesNotBroadcastOldMessageToRecipient() {
+        when(accountRepository.findById(studentId)).thenReturn(Optional.of(student));
+        when(accountRepository.findById(advisorId)).thenReturn(Optional.of(advisor));
+        when(student.getId()).thenReturn(studentId);
+        when(student.getRole()).thenReturn(AccountRole.STUDENT);
+        when(student.getEmail()).thenReturn("student@hcmute.edu.vn");
+        when(advisor.getId()).thenReturn(advisorId);
+        when(advisor.getRole()).thenReturn(AccountRole.ADVISOR);
+        var original = new DirectConversation(studentId, advisorId);
+        when(conversationRepository.findByStudentIdAndAdvisorIdAndConversationType(
+                studentId.toString(), advisorId.toString(), "ADVISOR"
+        )).thenReturn(Optional.of(original));
+        var latest = new DirectConversation(studentId, advisorId);
+        ReflectionTestUtils.setField(latest, "id", original.getId());
+        when(messageRepository.save(any(UserMessage.class))).thenAnswer(inv -> {
+            UserMessage saved = inv.getArgument(0);
+            ReflectionTestUtils.setField(latest, "advisorClearedAt", saved.getCreatedAt());
+            return saved;
+        });
+        when(mongoTemplate.findAndModify(any(Query.class), any(Update.class), eq(DirectConversation.class)))
+                .thenReturn(latest);
+
+        chatService.sendPrivateMessage(studentId, new SendChatMessageRequest(advisorId, "Tin cùng mốc xóa"));
+
+        verify(messagingTemplate).convertAndSendToUser(eq("student@hcmute.edu.vn"), eq("/queue/messages"), any(ChatMessageEvent.class));
+        verifyNoMoreInteractions(messagingTemplate);
     }
 
     @Test
@@ -148,6 +178,8 @@ class ChatServiceImplTest {
 
         when(conversationRepository.insert(any(DirectConversation.class)))
                 .thenThrow(new DuplicateKeyException("Duplicate pair"));
+        when(mongoTemplate.findAndModify(any(Query.class), any(Update.class), eq(DirectConversation.class)))
+                .thenReturn(existing);
         when(messageRepository.save(any(UserMessage.class)))
                 .thenAnswer(inv -> inv.getArgument(0));
 
@@ -267,16 +299,17 @@ class ChatServiceImplTest {
 
         UserMessage existing = new UserMessage(conv.getId(), studentId, AccountRole.STUDENT, "Tin cũ", "client-uuid-1");
         when(mongoTemplate.findOne(any(Query.class), eq(UserMessage.class))).thenReturn(existing);
+        ReflectionTestUtils.setField(conv, "lastMessageAt", existing.getCreatedAt());
+        when(mongoTemplate.findAndModify(any(Query.class), any(Update.class), eq(DirectConversation.class)))
+                .thenReturn(conv);
 
         chatService.sendPrivateMessage(studentId, new SendChatMessageRequest(advisorId, "Tin cũ", "  client-uuid-1  "));
 
         verify(messageRepository, never()).save(any());
-        ArgumentCaptor<Query> queryCaptor = ArgumentCaptor.forClass(Query.class);
-        verify(mongoTemplate).updateFirst(queryCaptor.capture(), any(Update.class), eq(ChatConversation.class));
-        List<Document> orBranches = queryCaptor.getValue().getQueryObject().getList("$or", Document.class);
-        assertThat(orBranches).anySatisfy(branch ->
-                assertThat(branch.get("last_message_at", Document.class)).containsKey("$lt")
-        );
+        ArgumentCaptor<Update> updateCaptor = ArgumentCaptor.forClass(Update.class);
+        verify(mongoTemplate).findAndModify(any(Query.class), updateCaptor.capture(), eq(DirectConversation.class));
+        assertThat(updateCaptor.getValue().getUpdateObject().get("$max", Document.class))
+                .containsEntry("last_message_at", existing.getCreatedAt());
 
         ArgumentCaptor<ChatMessageEvent> eventCaptor = ArgumentCaptor.forClass(ChatMessageEvent.class);
         verify(messagingTemplate).convertAndSendToUser(eq("student@hcmute.edu.vn"), eq("/queue/messages"), eventCaptor.capture());
@@ -310,10 +343,12 @@ class ChatServiceImplTest {
                 .thenReturn(existing);
         when(messageRepository.save(any(UserMessage.class)))
                 .thenThrow(new DuplicateKeyException("uq_direct_msg_client_id"));
+        when(mongoTemplate.findAndModify(any(Query.class), any(Update.class), eq(DirectConversation.class)))
+                .thenReturn(conv);
 
         chatService.sendPrivateMessage(studentId, new SendChatMessageRequest(advisorId, "Tin song song", "client-race-1"));
 
-        verify(mongoTemplate).updateFirst(any(Query.class), any(Update.class), eq(ChatConversation.class));
+        verify(mongoTemplate).findAndModify(any(Query.class), any(Update.class), eq(DirectConversation.class));
         verify(messagingTemplate).convertAndSendToUser(eq("student@hcmute.edu.vn"), eq("/queue/messages"), any(ChatMessageEvent.class));
         verify(messagingTemplate, never()).convertAndSendToUser(eq("advisor@hcmute.edu.vn"), anyString(), any());
     }
@@ -576,6 +611,8 @@ class ChatServiceImplTest {
         UserMessage hiddenExisting = new UserMessage(conv.getId(), studentId, AccountRole.STUDENT, "Tin đã ẩn", "retry-hidden-1");
         ReflectionTestUtils.setField(hiddenExisting, "senderHiddenAt", Instant.now());
         when(mongoTemplate.findOne(any(Query.class), eq(UserMessage.class))).thenReturn(hiddenExisting);
+        when(mongoTemplate.findAndModify(any(Query.class), any(Update.class), eq(DirectConversation.class)))
+                .thenReturn(conv);
 
         chatService.sendPrivateMessage(studentId, new SendChatMessageRequest(advisorId, "Tin đã ẩn", "retry-hidden-1"));
 
@@ -764,6 +801,7 @@ class ChatServiceImplTest {
     void forwardAiMessage_ValidSource_CreatesSnapshotAndBroadcasts() {
         when(accountRepository.findById(studentId)).thenReturn(Optional.of(student));
         when(accountRepository.findById(advisorId)).thenReturn(Optional.of(advisor));
+        when(student.getId()).thenReturn(studentId);
         when(student.getRole()).thenReturn(AccountRole.STUDENT);
         when(student.getAccessStatus()).thenReturn(AccountAccessStatus.ACTIVE);
         when(student.getEmail()).thenReturn("student@hcmute.edu.vn");
@@ -786,6 +824,8 @@ class ChatServiceImplTest {
         when(conversationRepository.findById(aiConv.getId())).thenReturn(Optional.of(aiConv));
         when(messageRepository.findById(question.getId())).thenReturn(Optional.of(question));
         when(messageRepository.insert(any(UserMessage.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(mongoTemplate.findAndModify(any(Query.class), any(Update.class), eq(DirectConversation.class)))
+                .thenReturn(directConv);
 
         ForwardChatMessageResult result = chatService.forwardAiMessage(
                 studentId,
@@ -833,6 +873,8 @@ class ChatServiceImplTest {
         );
         when(mongoTemplate.findOne(any(Query.class), eq(UserMessage.class))).thenReturn(existing);
 
+        when(mongoTemplate.findAndModify(any(Query.class), any(Update.class), eq(DirectConversation.class)))
+                .thenReturn(directConv);
         ForwardChatMessageResult replayed = chatService.forwardAiMessage(
                 studentId,
                 new ForwardAiMessageRequest(advisorId, "ai-1", null, "cid-fwd-retry")

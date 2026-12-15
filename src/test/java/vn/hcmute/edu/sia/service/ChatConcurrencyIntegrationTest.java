@@ -1,6 +1,8 @@
 package vn.hcmute.edu.sia.service;
 
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
@@ -55,8 +57,10 @@ import vn.hcmute.edu.sia.service.implement.ChatServiceImpl;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -556,6 +560,245 @@ class ChatConcurrencyIntegrationTest {
                 new Query(Criteria.where("conversation_id").is(sent.conversationId())),
                 ChatMessage.class
         )).isEqualTo(1L);
+    }
+
+    @Test
+    void clearConversation_OnlyHidesThroughCutoffAndDoesNotMarkRead() {
+        String id = conversationRepository.insert(new DirectConversation(studentId, advisorId1)).getId();
+        Instant cutoff = Instant.parse("2026-12-01T08:00:00Z");
+        UserMessage read = msgAt(id, advisorId1, AccountRole.ADVISOR, "Đã đọc", cutoff.minusMillis(2));
+        UserMessage old = msgAt(id, studentId, AccountRole.STUDENT, "Tin cũ", cutoff.minusMillis(1));
+        UserMessage boundary = msgAt(id, advisorId1, AccountRole.ADVISOR, "Cùng mili giây", cutoff);
+        messageRepository.saveAll(List.of(read, old, boundary));
+        chatService.markConversationAsRead(studentId, new MarkChatReadRequest(advisorId1, read.getId(), null));
+        messagingTemplate.sent.clear();
+
+        var cleared = serviceAt(cutoff).clearConversation(studentId, id, null);
+        assertThat(cleared.clearedAt()).isEqualTo(cutoff);
+        assertThat(cleared.partnerId()).isEqualTo(advisorId1.toString());
+        var delayedRead = new MarkChatReadRequest(advisorId1, boundary.getId(), null);
+        assertThat(chatService.markConversationAsRead(studentId, delayedRead).updated()).isFalse();
+        assertThat(messagingTemplate.sent).containsExactly(
+                new SentFrame(student.getEmail(), "/queue/conversation-cleared", cleared)
+        );
+        var empty = chatService.getHistory(studentId, advisorId1, 0, 10);
+        assertThat(empty.conversationId()).isEqualTo(id);
+        assertThat(empty.clearedAt()).isEqualTo(cutoff);
+        assertThat(empty.myLastReadAt()).isEqualTo(read.getCreatedAt());
+        assertThat(empty.messages()).isEmpty();
+        assertThat(chatService.getConversations(studentId)).isEmpty();
+        var partner = chatService.getHistory(advisorId1, studentId, 0, 10);
+        assertThat(partner.messages()).hasSize(3);
+        assertThat(partner.partnerLastReadAt()).isEqualTo(read.getCreatedAt());
+        assertThat(partner.clearedAt()).isNull();
+        assertThat(chatService.getConversations(advisorId1).getFirst().unreadCount()).isOne();
+
+        UserMessage first = msgAt(id, advisorId1, AccountRole.ADVISOR, "Tin mới", cutoff.plusMillis(1));
+        UserMessage last = msgAt(id, advisorId1, AccountRole.ADVISOR, "Tin cuối", cutoff.plusMillis(2));
+        messageRepository.saveAll(List.of(first, last));
+        var page = chatService.getHistory(studentId, advisorId1, 0, 1);
+        assertThat(page.hasNext()).isTrue();
+        assertThat(page.messages().getFirst().message()).isEqualTo("Tin cuối");
+        var next = chatService.getHistory(studentId, advisorId1, 1, 1);
+        assertThat(next.hasNext()).isFalse();
+        assertThat(next.messages().getFirst().message()).isEqualTo("Tin mới");
+        var preview = chatService.getConversations(studentId).getFirst();
+        assertThat(preview.lastMessage()).isEqualTo("Tin cuối");
+        assertThat(preview.unreadCount()).isEqualTo(2);
+        assertThat(preview.clearedAt()).isEqualTo(cutoff);
+        chatService.markConversationAsRead(studentId, new MarkChatReadRequest(advisorId1, first.getId(), null));
+        assertThat(chatService.getConversations(studentId).getFirst().unreadCount()).isOne();
+    }
+
+    @Test
+    void clearConversation_RetryAfterLostResponseKeepsNewMessages() {
+        String id = conversationRepository.insert(new DirectConversation(studentId, advisorId1)).getId();
+        Instant first = Instant.parse("2026-12-01T08:00:00Z");
+        Instant second = first.plusSeconds(1);
+        serviceAt(first).clearConversation(advisorId1, id, null);
+        var cleared = serviceAt(second).clearConversation(advisorId1, id, first);
+        messageRepository.insert(msgAt(id, studentId, AccountRole.STUDENT, "Tin sau khi xóa", second.plusMillis(1)));
+        messagingTemplate.sent.clear();
+
+        var retry = serviceAt(second.plusSeconds(5));
+        assertThat(retry.clearConversation(advisorId1, id, null)).isEqualTo(cleared);
+        assertThat(retry.clearConversation(advisorId1, id, first)).isEqualTo(cleared);
+        assertThat(serviceAt(first).clearConversation(advisorId1, id, second)).isEqualTo(cleared);
+        assertThatThrownBy(() -> retry.clearConversation(advisorId1, id, second.plusMillis(1)))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        ex -> assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+        assertThat(messagingTemplate.sent).isEmpty();
+        assertThat(chatService.getHistory(advisorId1, studentId, 0, 10).messages()).hasSize(1);
+        assertThat(chatService.getConversations(advisorId1).getFirst().unreadCount()).isOne();
+    }
+
+    @Test
+    void clearConversation_ConcurrentTabsAndBothParticipantsKeepIndependentCutoffs() throws Exception {
+        String id = conversationRepository.insert(new DirectConversation(studentId, advisorId1)).getId();
+        Instant previous = Instant.parse("2026-12-01T08:00:00Z");
+        serviceAt(previous).clearConversation(studentId, id, null);
+        messagingTemplate.sent.clear();
+        Instant advisorCutoff = previous.plusSeconds(10);
+        CountDownLatch start = new CountDownLatch(1);
+        try (ExecutorService pool = Executors.newFixedThreadPool(5)) {
+            List<Future<Instant>> tabs = new java.util.ArrayList<>();
+            for (int i = 1; i <= 4; i++) {
+                var tab = serviceAt(previous.plusSeconds(i));
+                tabs.add(pool.submit(() -> {
+                    start.await();
+                    return tab.clearConversation(studentId, id, previous).clearedAt();
+                }));
+            }
+            var advisor = pool.submit(() -> {
+                start.await();
+                return serviceAt(advisorCutoff).clearConversation(advisorId1, id, null);
+            });
+            start.countDown();
+            assertThat(advisor.get(10, TimeUnit.SECONDS).clearedAt()).isEqualTo(advisorCutoff);
+            Instant applied = tabs.getFirst().get(10, TimeUnit.SECONDS);
+            assertThat(applied).isAfter(previous);
+            for (var tab : tabs) {
+                assertThat(tab.get(10, TimeUnit.SECONDS)).isEqualTo(applied);
+            }
+            var stored = mongoTemplate.findById(id, DirectConversation.class);
+            assertThat(stored.getStudentClearedAt()).isEqualTo(applied);
+            assertThat(stored.getAdvisorClearedAt()).isEqualTo(advisorCutoff);
+        }
+        assertThat(messagingTemplate.sent).extracting(SentFrame::user)
+                .containsExactlyInAnyOrder(student.getEmail(), advisor1.getEmail());
+    }
+
+    @Test
+    void clearConversation_ConcurrentSendUsesPersistedMessageTime() throws Exception {
+        String id = conversationRepository.insert(new DirectConversation(studentId, advisorId1)).getId();
+        messageRepository.insert(msgAt(id, advisorId1, AccountRole.ADVISOR, "Tin cũ", Instant.now().minusSeconds(5)));
+        CountDownLatch start = new CountDownLatch(1);
+        Instant cutoff;
+        try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+            var clear = pool.submit(() -> {
+                start.await();
+                return chatService.clearConversation(studentId, id, null);
+            });
+            var send = pool.submit(() -> {
+                start.await();
+                chatService.sendPrivateMessage(advisorId1, new SendChatMessageRequest(studentId, "Tin mới", "race-clear"));
+                return null;
+            });
+            start.countDown();
+            cutoff = clear.get(10, TimeUnit.SECONDS).clearedAt();
+            send.get(10, TimeUnit.SECONDS);
+        }
+        var partner = chatService.getHistory(advisorId1, studentId, 0, 10);
+        assertThat(partner.conversationId()).isEqualTo(id);
+        assertThat(partner.messages()).hasSize(2);
+        var sent = partner.messages().getLast();
+        var history = chatService.getHistory(studentId, advisorId1, 0, 10);
+        assertThat(history.clearedAt()).isEqualTo(cutoff);
+        if (sent.createdAt().isAfter(cutoff)) {
+            assertThat(history.messages()).extracting(m -> m.messageId()).containsExactly(sent.messageId());
+            assertThat(chatService.getConversations(studentId).getFirst().unreadCount()).isOne();
+        } else {
+            assertThat(history.messages()).isEmpty();
+            assertThat(chatService.getConversations(studentId)).isEmpty();
+        }
+    }
+
+    @Test
+    void clearConversation_PreventsReplayingOrChangingOldMessages() {
+        AIConversation ai = conversationRepository.insert(new AIConversation(studentId, "Học phí", null));
+        UserMessage question = new UserMessage(ai.getId(), studentId, AccountRole.STUDENT, "Hạn đóng học phí?");
+        AIMessage answer = new AIMessage(ai.getId(), "Ngày 15.", List.of(), null, question.getId());
+        messageRepository.saveAll(List.of(question, answer));
+        var forward = new ForwardAiMessageRequest(advisorId1, answer.getId(), "Nhờ thầy xác nhận", "fwd-clear");
+        var sent = chatService.forwardAiMessage(studentId, forward).message();
+        var direct = new SendChatMessageRequest(advisorId1, "Em cảm ơn", "direct-clear");
+        chatService.sendPrivateMessage(studentId, direct);
+        chatService.clearConversation(studentId, sent.conversationId(), null);
+        messagingTemplate.sent.clear();
+
+        chatService.sendPrivateMessage(studentId, direct);
+        assertThatThrownBy(() -> chatService.forwardAiMessage(studentId, forward))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        ex -> assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+        assertThatThrownBy(() -> chatService.recallMessage(studentId, sent.messageId()))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        ex -> assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND));
+        assertThatThrownBy(() -> chatService.hideMessageForMe(studentId, sent.messageId()))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        ex -> assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND));
+        assertThat(messagingTemplate.sent).isEmpty();
+        assertThat(chatService.getHistory(studentId, advisorId1, 0, 10).messages()).isEmpty();
+        assertThat(chatService.getHistory(advisorId1, studentId, 0, 10).messages()).hasSize(2);
+    }
+
+    @Test
+    void forwardAiMessage_ClearedAfterInsert_StillDeliversOnceWithoutReturningHiddenContent() {
+        String id = conversationRepository.insert(new DirectConversation(studentId, advisorId1)).getId();
+        AIConversation ai = conversationRepository.insert(new AIConversation(studentId, "Học phí", null));
+        UserMessage question = new UserMessage(ai.getId(), studentId, AccountRole.STUDENT, "Hạn đóng học phí?");
+        AIMessage answer = new AIMessage(ai.getId(), "Ngày 15.", List.of(), null, question.getId());
+        messageRepository.saveAll(List.of(question, answer));
+        var request = new ForwardAiMessageRequest(advisorId1, answer.getId(), "Nhờ thầy xác nhận", "clear-after-insert");
+
+        // Tab khác xóa hội thoại ngay sau khi MongoDB lưu tin và trước khi phát sự kiện.
+        ChatMessageRepository messages = mock(ChatMessageRepository.class, delegatesTo(messageRepository));
+        doAnswer(invocation -> {
+            UserMessage saved = messageRepository.insert((UserMessage) invocation.getArgument(0));
+            serviceAt(saved.getCreatedAt()).clearConversation(studentId, id, null);
+            return saved;
+        }).when(messages).insert(any(UserMessage.class));
+        var service = new ChatServiceImpl(accountRepository, advisorProfileRepository, departmentRepository,
+                messagingTemplate, conversationRepository, messages, mongoTemplate);
+
+        var result = service.forwardAiMessage(studentId, request);
+        assertThat(result.created()).isTrue();
+        assertThat(result.message()).isNull();
+        assertThatThrownBy(() -> chatService.forwardAiMessage(studentId, request))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        ex -> assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+        assertThat(chatService.getHistory(studentId, advisorId1, 0, 10).messages()).isEmpty();
+        var received = chatService.getHistory(advisorId1, studentId, 0, 10).messages();
+        assertThat(received).hasSize(1);
+        assertThat(received.getFirst().forwardedContext().answer()).isEqualTo("Ngày 15.");
+        assertThat(messagingTemplate.sent).filteredOn(frame -> frame.destination().equals("/queue/messages"))
+                .extracting(SentFrame::user).containsExactly(advisor1.getEmail());
+    }
+
+    @Test
+    void clearConversation_RejectsNonMembersBlockedUsersAdminsAndAiConversations() {
+        String id = conversationRepository.insert(new DirectConversation(studentId, advisorId1)).getId();
+        String aiId = conversationRepository.insert(new AIConversation(studentId, "Học phí", null)).getId();
+        assertThatThrownBy(() -> chatService.clearConversation(studentId, UUID.randomUUID().toString(), null))
+                .isInstanceOfSatisfying(ResponseStatusException.class, ex -> {
+                    assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+                    assertThat(ex.getReason()).isEqualTo("Conversation not found");
+                });
+        assertThatThrownBy(() -> chatService.clearConversation(advisorId2, id, null))
+                .hasMessageContaining("Conversation not found")
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        ex -> assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND));
+        assertThatThrownBy(() -> chatService.clearConversation(studentId, aiId, null))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        ex -> assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND));
+        UUID adminId = UUID.randomUUID();
+        Account admin = createAccount(adminId, "Admin", "admin@example.com", AccountRole.ADMIN);
+        when(accountRepository.findById(adminId)).thenReturn(Optional.of(admin));
+        assertThatThrownBy(() -> chatService.clearConversation(adminId, id, null))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        ex -> assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN));
+        student.block();
+        assertThatThrownBy(() -> chatService.clearConversation(studentId, id, null))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        ex -> assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN));
+        assertThat(messagingTemplate.sent).isEmpty();
+        var stored = mongoTemplate.findById(id, DirectConversation.class);
+        assertThat(stored.getStudentClearedAt()).isNull();
+        assertThat(stored.getAdvisorClearedAt()).isNull();
+    }
+
+    private ChatServiceImpl serviceAt(Instant now) {
+        return new ChatServiceImpl(accountRepository, advisorProfileRepository, departmentRepository,
+                messagingTemplate, conversationRepository, messageRepository, mongoTemplate, Clock.fixed(now, ZoneOffset.UTC));
     }
 
     private void ensureEntityIndexes() {

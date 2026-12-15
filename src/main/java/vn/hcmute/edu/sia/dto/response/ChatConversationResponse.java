@@ -13,5 +13,6 @@ public record ChatConversationResponse(
         String lastMessage,
         Instant lastMessageAt,
         long unreadCount,
-        Instant partnerLastReadAt
+        Instant partnerLastReadAt,
+        Instant clearedAt
 ) {}
