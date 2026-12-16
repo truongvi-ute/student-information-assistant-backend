@@ -22,6 +22,10 @@ import vn.hcmute.edu.sia.enums.AccountRole;
 import vn.hcmute.edu.sia.enums.CatalogStatus;
 import vn.hcmute.edu.sia.repository.AccountRepository;
 import vn.hcmute.edu.sia.repository.AdvisorProfileRepository;
+import vn.hcmute.edu.sia.repository.CohortRepository;
+import vn.hcmute.edu.sia.repository.EducationSystemRepository;
+import vn.hcmute.edu.sia.repository.MajorRepository;
+import vn.hcmute.edu.sia.repository.StudentProfileRepository;
 import vn.hcmute.edu.sia.service.implement.AccountServiceImpl;
 import vn.hcmute.edu.sia.validation.AvatarUploadValidator;
 
@@ -35,7 +39,9 @@ class AccountAvatarTest {
     private final ChatService chat = mock(ChatService.class);
     private final AvatarStorageService storage = mock(AvatarStorageService.class);
     private final AccountService service = new AccountServiceImpl(
-            accounts, profiles, chat, storage, new AvatarUploadValidator());
+            accounts, profiles, mock(StudentProfileRepository.class), mock(MajorRepository.class),
+            mock(EducationSystemRepository.class), mock(CohortRepository.class),
+            chat, storage, new AvatarUploadValidator());
 
     @ParameterizedTest
     @EnumSource(AccountRole.class)
@@ -148,6 +154,7 @@ class AccountAvatarTest {
         Account account = new Account("Test", "test@example.com", "hash", role, status, false);
         ReflectionTestUtils.setField(account, "id", id);
         when(accounts.findById(id)).thenReturn(Optional.of(account));
+        when(accounts.findByIdForUpdate(id)).thenReturn(Optional.of(account));
         return id;
     }
 
