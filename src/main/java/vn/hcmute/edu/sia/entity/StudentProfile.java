@@ -65,6 +65,12 @@ public class StudentProfile {
             throw new IllegalArgumentException("Student profile requires a student account");
         }
 
+        updateAcademicProfile(major, educationSystem, cohort, academicContext);
+    }
+
+    public void updateAcademicProfile(
+            Major major, EducationSystem educationSystem, Cohort cohort, String academicContext
+    ) {
         this.major = major;
         this.educationSystem = educationSystem;
         this.cohort = cohort;

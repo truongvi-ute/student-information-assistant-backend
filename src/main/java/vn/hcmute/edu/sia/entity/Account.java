@@ -80,10 +80,18 @@ public class Account {
     }
 
     private String normalizeFullName(String fullName) {
-        if (fullName == null || fullName.isBlank()) {
+        String name = fullName == null ? "" : fullName.replaceAll("[\\p{Zs}\\u200B\\uFEFF]", " ").strip();
+        if (name.isEmpty()) {
             throw new IllegalArgumentException("Full name must not be blank");
         }
-        return fullName.trim();
+        if (name.length() > 150) {
+            throw new IllegalArgumentException("Full name must not exceed 150 characters");
+        }
+        return name;
+    }
+
+    public void updateFullName(String fullName) {
+        this.fullName = normalizeFullName(fullName);
     }
 
     public void changePassword(String newPasswordHash) {

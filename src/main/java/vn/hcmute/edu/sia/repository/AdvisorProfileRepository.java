@@ -2,8 +2,10 @@ package vn.hcmute.edu.sia.repository;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -15,6 +17,9 @@ import vn.hcmute.edu.sia.enums.CatalogStatus;
 public interface AdvisorProfileRepository extends JpaRepository<AdvisorProfile, UUID> {
 
     boolean existsByAccount_Id(UUID accountId);
+
+    @EntityGraph(attributePaths = "department")
+    Optional<AdvisorProfile> findByAccount_Id(UUID accountId);
 
     boolean existsByAccount_IdAndDepartment_Status(UUID accountId, CatalogStatus status);
 
