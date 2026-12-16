@@ -132,10 +132,11 @@ class AdminCatalogIntegrationTest {
             mvc.perform(post(url).header("Authorization", admin).contentType("application/json").content(body(invalid)))
                     .andExpect(status().isBadRequest());
         }
-        catalogs.create(type, name);
+        var item = catalogs.create(type, name);
+        assertThat(catalogs.rename(type, item.id(), name.toLowerCase()).name()).isEqualTo(name.toLowerCase());
         var other = catalogs.create(type, "Khác");
         mvc.perform(put(url + "/" + other.id()).header("Authorization", admin).contentType("application/json")
-                        .content(body(name.toLowerCase())))
+                        .content(body(name)))
                 .andExpect(status().isConflict());
         assertThat(catalogs.search(type, "Khác", null, 0, 10).getContent()).extracting(AdminCatalogResponse::id)
                 .containsExactly(other.id());
@@ -235,9 +236,45 @@ class AdminCatalogIntegrationTest {
                 .contains(advisor.getId());
     }
 
+    @ParameterizedTest
+    @EnumSource(CatalogType.class)
+    void concurrentCreatesWaitForTheSameNameInOneGroup(CatalogType type) throws Exception {
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var duplicate = transaction.execute(tx -> {
+                catalogs.create(type, "Kế toán");
+                var result = pool.submit(() -> mvc.perform(post(API + type).header("Authorization", admin)
+                        .contentType("application/json").content(body("  KẾ TOÁN  ")))
+                        .andReturn().getResponse().getStatus());
+                awaitBlockedTransaction();
+                return result;
+            });
+            assertThat(duplicate.get(10, TimeUnit.SECONDS)).isEqualTo(HttpStatus.CONFLICT.value());
+        }
+        assertThat(catalogs.search(type, "Kế toán", null, 0, 10).getTotalElements()).isOne();
+    }
+
     @Test
-    void concurrentCreateAndRenameOnlyOneCanClaimName() throws Exception {
-        var type = CatalogType.COHORT;
+    void concurrentRenamesCanReuseNameAfterRollback() throws Exception {
+        var type = CatalogType.MAJOR;
+        var first = catalogs.create(type, "Tên thứ nhất");
+        var second = catalogs.create(type, "Tên thứ hai");
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var rename = transaction.execute(tx -> {
+                catalogs.rename(type, first.id(), "Kiểm toán");
+                var result = pool.submit(() -> catalogs.rename(type, second.id(), "KIỂM TOÁN"));
+                awaitBlockedTransaction();
+                tx.setRollbackOnly();
+                return result;
+            });
+            assertThat(rename.get(10, TimeUnit.SECONDS).name()).isEqualTo("KIỂM TOÁN");
+        }
+        assertThat(majors.findById(first.id()).orElseThrow().getName()).isEqualTo(first.name());
+        assertThat(majors.findById(second.id()).orElseThrow().getName()).isEqualTo("KIỂM TOÁN");
+    }
+
+    @ParameterizedTest
+    @EnumSource(CatalogType.class)
+    void concurrentCreateAndRenameOnlyOneCanClaimName(CatalogType type) throws Exception {
         var item = catalogs.create(type, "Khóa cũ");
         var start = new CyclicBarrier(2);
         try (var pool = Executors.newFixedThreadPool(2)) {
@@ -268,16 +305,19 @@ class AdminCatalogIntegrationTest {
                 var result = pool.submit(() -> mvc.perform(delete(API + "DEPARTMENT/" + department.getId())
                         .header("Authorization", admin)).andReturn().getResponse().getStatus());
 
-                // Chỉ commit hồ sơ khi PostgreSQL xác nhận giao dịch xóa đang chờ khóa.
-                await().pollInSameThread().atMost(5, TimeUnit.SECONDS).until(() -> jdbc.queryForObject("""
-                        select exists (select 1 from pg_locks where not granted
-                            and pg_backend_pid() = any(pg_blocking_pids(pid)))
-                        """, Boolean.class));
+                awaitBlockedTransaction();
                 return result;
             });
             assertThat(deletion.get(10, TimeUnit.SECONDS)).isEqualTo(HttpStatus.CONFLICT.value());
         }
         assertThat(users.getUser(advisor.getId()).departmentName()).isEqualTo(department.getName());
+    }
+
+    private void awaitBlockedTransaction() {
+        await().pollInSameThread().atMost(5, TimeUnit.SECONDS).until(() -> jdbc.queryForObject("""
+                select exists (select 1 from pg_locks where not granted
+                    and pg_backend_pid() = any(pg_blocking_pids(pid)))
+                """, Boolean.class));
     }
 
     private Account account(AccountRole role) {
