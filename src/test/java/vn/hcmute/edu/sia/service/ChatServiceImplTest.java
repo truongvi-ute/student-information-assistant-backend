@@ -47,6 +47,7 @@ import vn.hcmute.edu.sia.entity.DirectConversation;
 import vn.hcmute.edu.sia.entity.UserMessage;
 import vn.hcmute.edu.sia.enums.AccountAccessStatus;
 import vn.hcmute.edu.sia.enums.AccountRole;
+import vn.hcmute.edu.sia.enums.CatalogStatus;
 import vn.hcmute.edu.sia.enums.MessageSenderType;
 import vn.hcmute.edu.sia.exception.RecallWindowExpiredException;
 import vn.hcmute.edu.sia.repository.AccountRepository;
@@ -88,6 +89,8 @@ class ChatServiceImplTest {
         studentId = UUID.randomUUID();
         advisorId = UUID.randomUUID();
         adminId = UUID.randomUUID();
+        lenient().when(advisorProfileRepository.existsByAccount_IdAndDepartment_Status(advisorId, CatalogStatus.ACTIVE))
+                .thenReturn(true);
     }
 
     @Test
