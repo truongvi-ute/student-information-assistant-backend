@@ -19,6 +19,7 @@ import vn.hcmute.edu.sia.entity.Account;
 import vn.hcmute.edu.sia.entity.StudentProfile;
 import vn.hcmute.edu.sia.enums.AccountAccessStatus;
 import vn.hcmute.edu.sia.enums.AccountRole;
+import vn.hcmute.edu.sia.enums.CatalogStatus;
 import vn.hcmute.edu.sia.enums.OtpPurpose;
 import vn.hcmute.edu.sia.enums.OtpVerificationStatus;
 import vn.hcmute.edu.sia.repository.AccountRepository;
@@ -88,7 +89,7 @@ class RegisterServiceImplTest {
     void startRegistration_NonExistentMajorId_ThrowsIllegalArgumentExceptionBeforeSendingOtp() {
         UUID invalidMajorId = UUID.randomUUID();
         when(accountRepository.existsByEmail("student@hcmute.edu.vn")).thenReturn(false);
-        when(majorRepository.existsById(invalidMajorId)).thenReturn(false);
+        when(majorRepository.existsByIdAndStatus(invalidMajorId, CatalogStatus.ACTIVE)).thenReturn(false);
 
         RegisterRequest request = new RegisterRequest(
                 "Nguyen Van A",
@@ -106,6 +107,25 @@ class RegisterServiceImplTest {
         );
         assertEquals("Major not found.", ex.getMessage());
         verifyNoInteractions(otpService, emailService);
+    }
+
+    @Test
+    void verifyRegistrationOtp_CohortDeactivatedAfterOtp_DoesNotCreateStudent() {
+        String email = "student@hcmute.edu.vn";
+        UUID cohortId = UUID.randomUUID();
+        PendingRegistration pending = new PendingRegistration(
+                "Nguyen Van A", email, "encoded-hash", null, null, cohortId, null
+        );
+        when(pendingRegistrationRepository.findByEmail(email)).thenReturn(Optional.of(pending));
+        when(otpService.verifyOtp(email, OtpPurpose.REGISTER, "123456"))
+                .thenReturn(new OtpVerificationResult(OtpVerificationStatus.VERIFIED, 0));
+        when(cohortRepository.findByIdAndStatus(cohortId, CatalogStatus.ACTIVE)).thenReturn(Optional.empty());
+
+        assertThrows(IllegalArgumentException.class, () -> registerService.verifyRegistrationOtp(email, "123456"));
+
+        verify(cohortRepository).findByIdAndStatus(cohortId, CatalogStatus.ACTIVE);
+        verify(accountRepository, never()).save(any());
+        verifyNoInteractions(studentProfileRepository);
     }
 
     @Test
