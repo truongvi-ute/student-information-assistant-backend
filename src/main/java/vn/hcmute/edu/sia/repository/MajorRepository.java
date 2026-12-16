@@ -1,9 +1,5 @@
 package vn.hcmute.edu.sia.repository;
 
-import java.util.UUID;
-
-import org.springframework.data.jpa.repository.JpaRepository;
-
 import vn.hcmute.edu.sia.entity.Major;
 
-public interface MajorRepository extends JpaRepository<Major, UUID> {}
+public interface MajorRepository extends CatalogRepository<Major> {}
