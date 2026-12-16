@@ -115,6 +115,48 @@ public class GlobalExceptionHandler {
                         "Malformed request body."
                 );
         }
+        @ExceptionHandler(InvalidResetTokenException.class)
+        public ResponseEntity<CodedErrorResponse> handleInvalidResetToken(InvalidResetTokenException exception) {
+                return ResponseEntity.badRequest().body(new CodedErrorResponse(
+                        HttpStatus.BAD_REQUEST.value(),
+                        HttpStatus.BAD_REQUEST.getReasonPhrase(),
+                        "RESET_TOKEN_INVALID_OR_EXPIRED",
+                        exception.getMessage(),
+                        OffsetDateTime.now()
+                ));
+        }
+
+        @ExceptionHandler(PasswordUnchangedException.class)
+        public ResponseEntity<CodedErrorResponse> handlePasswordUnchanged(PasswordUnchangedException exception) {
+                return ResponseEntity.badRequest().body(new CodedErrorResponse(
+                        HttpStatus.BAD_REQUEST.value(),
+                        HttpStatus.BAD_REQUEST.getReasonPhrase(),
+                        "PASSWORD_UNCHANGED",
+                        exception.getMessage(),
+                        OffsetDateTime.now()
+                ));
+        }
+
+        @ExceptionHandler(RegistrationUnavailableException.class)
+        public ResponseEntity<CodedErrorResponse> handleRegistrationUnavailable(RegistrationUnavailableException exception) {
+                return ResponseEntity.status(HttpStatus.CONFLICT).body(new CodedErrorResponse(
+                        HttpStatus.CONFLICT.value(),
+                        HttpStatus.CONFLICT.getReasonPhrase(),
+                        "REGISTRATION_UNAVAILABLE",
+                        exception.getMessage(),
+                        OffsetDateTime.now()
+                ));
+        }
+
+        @ExceptionHandler(OtpResendCooldownException.class)
+        public ResponseEntity<OtpCooldownResponse> handleOtpCooldown(OtpResendCooldownException exception) {
+                return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(
+                        new OtpCooldownResponse(exception.getMessage(), exception.getResendAvailableInSeconds())
+                );
+        }
+
+        public record OtpCooldownResponse(String message, long resendAvailableInSeconds) {}
+
         @ExceptionHandler(OtpVerificationLockedException.class)
         public ResponseEntity<OtpVerificationLockResponse> handleOtpVerificationLocked(OtpVerificationLockedException exception) {
                 OtpVerificationLockResponse response =
