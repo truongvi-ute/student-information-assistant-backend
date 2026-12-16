@@ -51,7 +51,8 @@ public class GlobalExceptionHandler {
         public ResponseEntity<ApiErrorResponse> handleMaxUploadSizeExceeded(
                 MaxUploadSizeExceededException exception, HttpServletRequest request
         ) {
-                if ("/api/users/me/avatar".equals(request.getServletPath())) {
+                if ("/api/users/me/avatar".equals(request.getServletPath())
+                        || "/api/users/me".equals(request.getServletPath())) {
                         return buildErrorResponse(HttpStatus.PAYLOAD_TOO_LARGE, "Avatar size must not exceed 2 MiB.");
                 }
                 return buildErrorResponse(
