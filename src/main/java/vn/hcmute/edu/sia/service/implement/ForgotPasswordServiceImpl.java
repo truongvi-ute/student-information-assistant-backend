@@ -12,6 +12,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import vn.hcmute.edu.sia.dto.internal.IssuedOtp;
 import vn.hcmute.edu.sia.dto.internal.OtpVerificationResult;
 import vn.hcmute.edu.sia.dto.request.ForgotPasswordRequest;
 import vn.hcmute.edu.sia.dto.request.ResetPasswordRequest;
@@ -20,14 +21,14 @@ import vn.hcmute.edu.sia.dto.response.ForgotPasswordOtpVerificationResponse;
 import vn.hcmute.edu.sia.dto.response.ForgotPasswordResponse;
 import vn.hcmute.edu.sia.dto.response.PasswordResetResponse;
 import vn.hcmute.edu.sia.entity.Account;
-import vn.hcmute.edu.sia.enums.AccountAccessStatus;
 import vn.hcmute.edu.sia.enums.OtpPurpose;
 import vn.hcmute.edu.sia.enums.OtpVerificationStatus;
+import vn.hcmute.edu.sia.exception.InvalidResetTokenException;
+import vn.hcmute.edu.sia.exception.PasswordUnchangedException;
 import vn.hcmute.edu.sia.exception.OtpVerificationLockedException;
 import vn.hcmute.edu.sia.repository.AccountRepository;
 import vn.hcmute.edu.sia.repository.PasswordResetTokenRepository;
 import vn.hcmute.edu.sia.security.ChatSessionRegistry;
-import vn.hcmute.edu.sia.service.EmailService;
 import vn.hcmute.edu.sia.service.ForgotPasswordService;
 import vn.hcmute.edu.sia.service.OtpService;
 import vn.hcmute.edu.sia.validation.PasswordPolicy;
@@ -43,7 +44,6 @@ public class ForgotPasswordServiceImpl implements ForgotPasswordService {
     private final AccountRepository accountRepository;
     private final PasswordResetTokenRepository passwordResetTokenRepository;
     private final OtpService otpService;
-    private final EmailService emailService;
     private final PasswordEncoder passwordEncoder;
     private final SecureRandom secureRandom;
     private final ChatSessionRegistry chatSessions;
@@ -52,14 +52,12 @@ public class ForgotPasswordServiceImpl implements ForgotPasswordService {
             AccountRepository accountRepository,
             PasswordResetTokenRepository passwordResetTokenRepository,
             OtpService otpService,
-            EmailService emailService,
             PasswordEncoder passwordEncoder,
             ChatSessionRegistry chatSessions
     ) {
         this.accountRepository = accountRepository;
         this.passwordResetTokenRepository = passwordResetTokenRepository;
         this.otpService = otpService;
-        this.emailService = emailService;
         this.passwordEncoder = passwordEncoder;
         this.chatSessions = chatSessions;
         this.secureRandom = new SecureRandom();
@@ -67,66 +65,38 @@ public class ForgotPasswordServiceImpl implements ForgotPasswordService {
 
     @Override
     public ForgotPasswordResponse startForgotPassword(ForgotPasswordRequest request) {
-        String email = EmailNormalizer.normalize(request.email());
-
-        Account account = accountRepository
-                .findByEmail(email)
-                .orElse(null);
-
-        if (account == null || account.getAccessStatus() == AccountAccessStatus.BLOCKED) {
-            return new ForgotPasswordResponse("If an account exists for this email, you will receive a password reset OTP.", RESEND_COOLDOWN.toSeconds());
-        }
-
-        String otp = otpService.issueOtp(email, OtpPurpose.FORGOT_PASSWORD);
-        emailService.sendOtp(email, otp);
-
-        return new ForgotPasswordResponse("If an account exists for this email, you will receive a password reset OTP.", RESEND_COOLDOWN.toSeconds());
+        return sendForgotPasswordOtp(EmailNormalizer.normalize(request.email()));
     }
 
     @Override
     public ForgotPasswordResponse resendForgotPasswordOtp(String email) {
-        String normalizedEmail = EmailNormalizer.normalize(email);
+        return sendForgotPasswordOtp(EmailNormalizer.normalize(email));
+    }
 
-        Account account = accountRepository
-                .findByEmail(normalizedEmail)
-                .orElse(null);
-
-        if (account == null || account.getAccessStatus() == AccountAccessStatus.BLOCKED) {
-            return new ForgotPasswordResponse("If an account exists for this email, a new password reset OTP will be sent.", RESEND_COOLDOWN.toSeconds());
+    private ForgotPasswordResponse sendForgotPasswordOtp(String email) {
+        if (accountRepository.findByEmail(email).filter(Account::isActive).isPresent()) {
+            IssuedOtp otp = otpService.issueOtp(email, OtpPurpose.FORGOT_PASSWORD);
+            otpService.sendOtp(otp);
+        } else {
+            otpService.reserveForgotPasswordCooldown(email);
         }
 
-        String otp = otpService.issueOtp(normalizedEmail, OtpPurpose.FORGOT_PASSWORD);
-        emailService.sendOtp(normalizedEmail, otp);
-
-        return new ForgotPasswordResponse("If an account exists for this email, a new password reset OTP will be sent.", RESEND_COOLDOWN.toSeconds());
+        return new ForgotPasswordResponse(
+                "If an account exists for this email, please check your inbox for a password reset OTP.",
+                RESEND_COOLDOWN.toSeconds()
+        );
     }
-    
+
     @Override
     public ForgotPasswordOtpVerificationResponse verifyForgotPasswordOtp(
             VerifyForgotPasswordOtpRequest request
     ) {
         String email = EmailNormalizer.normalize(request.email());
 
-        Account account = accountRepository
-                .findByEmail(email)
-                .orElseThrow(() ->
-                        new IllegalArgumentException(
-                                "OTP is invalid or expired."
-                        )
-                );
-
-        if (account.getAccessStatus() == AccountAccessStatus.BLOCKED) {
-            throw new IllegalArgumentException(
-                    "OTP is invalid or expired."
-            );
-        }
-
-        OtpVerificationResult otpResult =
-                otpService.verifyOtp(
-                        email,
-                        OtpPurpose.FORGOT_PASSWORD,
-                        request.otp()
-                );
+        boolean active = accountRepository.findByEmail(email).filter(Account::isActive).isPresent();
+        OtpVerificationResult otpResult = otpService.verifyOtp(
+                email, OtpPurpose.FORGOT_PASSWORD, active ? request.otp() : null
+        );
 
         if (otpResult.status() == OtpVerificationStatus.LOCKED) {
             throw new OtpVerificationLockedException(
@@ -135,7 +105,7 @@ public class ForgotPasswordServiceImpl implements ForgotPasswordService {
             );
         }
 
-        if (otpResult.status() == OtpVerificationStatus.INVALID) {
+        if (!active || otpResult.status() == OtpVerificationStatus.INVALID) {
             throw new IllegalArgumentException(
                     "OTP is invalid or expired."
             );
@@ -171,25 +141,15 @@ public class ForgotPasswordServiceImpl implements ForgotPasswordService {
 
         String email = passwordResetTokenRepository
                 .findEmailByToken(hashedResetToken)
-                .orElseThrow(() ->
-                        new IllegalArgumentException(
-                                "Reset token is invalid or expired."
-                        )
-                );
+                .orElseThrow(InvalidResetTokenException::new);
 
         Account account = accountRepository
                 .findByEmail(email)
                 .filter(Account::isActive)
-                .orElseThrow(() ->
-                        new IllegalArgumentException(
-                                "Reset token is invalid or expired."
-                        )
-                );
+                .orElseThrow(InvalidResetTokenException::new);
 
         if (passwordEncoder.matches(newPassword, account.getPasswordHash())) {
-            throw new IllegalArgumentException(
-                    "New password must be different from current password."
-            );
+            throw new PasswordUnchangedException();
         }
 
         String passwordHash = passwordEncoder.encode(newPassword);
@@ -207,7 +167,7 @@ public class ForgotPasswordServiceImpl implements ForgotPasswordService {
 
     private String hashResetToken(String rawToken) {
         if (rawToken == null || rawToken.isBlank()) {
-            throw new IllegalArgumentException("Reset token is invalid or expired.");
+            throw new InvalidResetTokenException();
         }
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256")

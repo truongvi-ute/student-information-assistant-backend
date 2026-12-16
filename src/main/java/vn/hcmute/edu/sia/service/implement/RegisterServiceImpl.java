@@ -3,15 +3,17 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.transaction.annotation.Transactional;
 import vn.hcmute.edu.sia.util.EmailNormalizer;
 import vn.hcmute.edu.sia.validation.PasswordPolicy;
-import java.time.Duration;
+import java.util.Objects;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
 
+import vn.hcmute.edu.sia.dto.internal.IssuedOtp;
 import vn.hcmute.edu.sia.dto.internal.OtpVerificationResult;
 import vn.hcmute.edu.sia.dto.internal.PendingRegistration;
 import vn.hcmute.edu.sia.dto.request.RegisterRequest;
 import vn.hcmute.edu.sia.dto.response.RegistrationOtpResponse;
-import vn.hcmute.edu.sia.enums.OtpPurpose;
+import vn.hcmute.edu.sia.enums.OtpDeliveryStatus;
+import vn.hcmute.edu.sia.exception.RegistrationUnavailableException;
 import vn.hcmute.edu.sia.enums.OtpVerificationStatus;
 import vn.hcmute.edu.sia.enums.AccountAccessStatus;
 import vn.hcmute.edu.sia.enums.AccountRole;
@@ -23,7 +25,6 @@ import vn.hcmute.edu.sia.repository.MajorRepository;
 import vn.hcmute.edu.sia.repository.CohortRepository;
 import vn.hcmute.edu.sia.repository.EducationSystemRepository;
 import vn.hcmute.edu.sia.repository.StudentProfileRepository;
-import vn.hcmute.edu.sia.service.EmailService;
 import vn.hcmute.edu.sia.service.OtpService;
 import vn.hcmute.edu.sia.service.RegisterService;
 import vn.hcmute.edu.sia.entity.EducationSystem;
@@ -34,8 +35,6 @@ import vn.hcmute.edu.sia.entity.StudentProfile;
 @Service
 public class RegisterServiceImpl implements RegisterService {
 
-    private static final Duration PENDING_REGISTRATION_TTL = Duration.ofMinutes(10);
-
     private final AccountRepository accountRepository;
     private final PendingRegistrationRepository pendingRegistrationRepository;
     private final MajorRepository majorRepository;
@@ -43,7 +42,6 @@ public class RegisterServiceImpl implements RegisterService {
     private final CohortRepository cohortRepository;
     private final StudentProfileRepository studentProfileRepository;
     private final OtpService otpService;
-    private final EmailService emailService;
     private final PasswordEncoder passwordEncoder;
 
     public RegisterServiceImpl(
@@ -54,7 +52,6 @@ public class RegisterServiceImpl implements RegisterService {
         CohortRepository cohortRepository,
         StudentProfileRepository studentProfileRepository,
         OtpService otpService,
-        EmailService emailService,
         PasswordEncoder passwordEncoder) {
             this.accountRepository = accountRepository;
             this.pendingRegistrationRepository = pendingRegistrationRepository;
@@ -63,7 +60,6 @@ public class RegisterServiceImpl implements RegisterService {
             this.cohortRepository = cohortRepository;
             this.studentProfileRepository = studentProfileRepository;
             this.otpService = otpService;
-            this.emailService = emailService;
             this.passwordEncoder = passwordEncoder;
     }
 
@@ -83,9 +79,17 @@ public class RegisterServiceImpl implements RegisterService {
                 request.cohortId()
         );
 
+        if (request.registrationId() != null) {
+            PendingRegistration current = requireRegistration(email, request.registrationId());
+            if (sameDetails(request, current)) {
+                return registrationResponse(current, null);
+            }
+        }
+
         String passwordHash = passwordEncoder.encode(request.password());
 
         PendingRegistration pendingRegistration = new PendingRegistration(
+                UUID.randomUUID(),
                 request.fullName(),
                 email,
                 passwordHash,
@@ -95,44 +99,58 @@ public class RegisterServiceImpl implements RegisterService {
                 request.academicContext()
         );
 
-        String otp = otpService.issueOtp(email, OtpPurpose.REGISTER);
-        pendingRegistrationRepository.save(email, pendingRegistration, PENDING_REGISTRATION_TTL);
-        emailService.sendOtp(email, otp);
-        Duration resendCooldown = otpService.getResendCooldownRemaining(email, OtpPurpose.REGISTER);
+        return sendRegistrationOtp(pendingRegistration, request.registrationId());
+    }
 
-        return new RegistrationOtpResponse("A registration OTP has been sent.",resendCooldown.toSeconds());
+    private boolean sameDetails(RegisterRequest request, PendingRegistration current) {
+        return request.fullName().equals(current.fullName())
+                && Objects.equals(request.majorId(), current.majorId())
+                && Objects.equals(request.educationSystemId(), current.educationSystemId())
+                && Objects.equals(request.cohortId(), current.cohortId())
+                && Objects.equals(request.academicContext(), current.academicContext())
+                && passwordEncoder.matches(request.password(), current.passwordHash());
+    }
+
+    private PendingRegistration requireRegistration(String email, UUID registrationId) {
+        return pendingRegistrationRepository.findByEmail(email)
+                .filter(current -> registrationId != null && registrationId.equals(current.registrationId()))
+                .orElseThrow(RegistrationUnavailableException::new);
     }
 
     @Override
-    public RegistrationOtpResponse resendRegistrationOtp(String email) {
+    public RegistrationOtpResponse resendRegistrationOtp(String email, UUID registrationId) {
         String normalizedEmail = EmailNormalizer.normalize(email);
-
-        if (pendingRegistrationRepository.findByEmail(normalizedEmail).isEmpty()) {
-                throw new IllegalStateException("Pending registration not found or expired.");
+        PendingRegistration current = requireRegistration(normalizedEmail, registrationId);
+        if (accountRepository.existsByEmail(normalizedEmail)) {
+            throw new IllegalStateException("Email already exists.");
         }
+        return sendRegistrationOtp(current, registrationId);
+    }
 
-        String otp = otpService.issueOtp(normalizedEmail, OtpPurpose.REGISTER);
-        emailService.sendOtp(normalizedEmail, otp);
+    private RegistrationOtpResponse sendRegistrationOtp(PendingRegistration registration, UUID expectedId) {
+        IssuedOtp otp = otpService.issueRegistrationOtp(registration, expectedId);
+        return registrationResponse(registration, otpService.sendOtp(otp));
+    }
 
-        Duration resendCooldown = otpService.getResendCooldownRemaining(normalizedEmail, OtpPurpose.REGISTER);
-
-        return new RegistrationOtpResponse("A new registration OTP has been sent.", resendCooldown.toSeconds());
-    } 
+    private RegistrationOtpResponse registrationResponse(PendingRegistration registration, OtpDeliveryStatus deliveryStatus) {
+        var remaining = pendingRegistrationRepository.getRemainingTime(registration.email(), registration.registrationId());
+        String message = switch (deliveryStatus) {
+            case null -> "Continue your pending registration.";
+            case ACCEPTED -> "A registration OTP has been sent.";
+            case REJECTED -> "Unable to send the registration OTP. Please try again later.";
+            case UNKNOWN -> "OTP delivery could not be confirmed. Please check your email.";
+        };
+        return new RegistrationOtpResponse(message, remaining.resendSeconds(), deliveryStatus,
+                registration.registrationId(), remaining.registrationSeconds(), remaining.otpSeconds(),
+                remaining.lockSeconds(), deliveryStatus == null);
+    }
 
     @Override
     @Transactional
-    public void verifyRegistrationOtp(String email, String otp) {
+    public void verifyRegistrationOtp(String email, UUID registrationId, String otp) {
         String normalizedEmail = EmailNormalizer.normalize(email);
-
-        PendingRegistration pendingRegistration =
-                pendingRegistrationRepository
-                        .findByEmail(normalizedEmail)
-                        .orElseThrow(() ->
-                                new IllegalStateException(
-                                        "Pending registration not found or expired."
-                                )
-                        );
-        OtpVerificationResult otpResult = otpService.verifyOtp(normalizedEmail, OtpPurpose.REGISTER, otp);
+        PendingRegistration pendingRegistration = requireRegistration(normalizedEmail, registrationId);
+        OtpVerificationResult otpResult = otpService.verifyRegistrationOtp(normalizedEmail, registrationId, otp);
 
         if (otpResult.status() == OtpVerificationStatus.LOCKED) {
                 throw new OtpVerificationLockedException(
@@ -148,8 +166,6 @@ public class RegisterServiceImpl implements RegisterService {
         }
 
         if (accountRepository.existsByEmail(normalizedEmail)) {
-            pendingRegistrationRepository.deleteByEmail(normalizedEmail);
-
             throw new IllegalStateException(
                     "Email already exists."
             );
@@ -208,8 +224,6 @@ public class RegisterServiceImpl implements RegisterService {
                         pendingRegistration.academicContext()
                 )
         );
-
-        pendingRegistrationRepository.deleteByEmail(normalizedEmail);
     }
 
     private void validateCatalogReferences(

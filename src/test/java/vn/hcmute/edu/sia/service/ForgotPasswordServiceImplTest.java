@@ -28,6 +28,7 @@ import vn.hcmute.edu.sia.entity.Account;
 import vn.hcmute.edu.sia.enums.AccountAccessStatus;
 import vn.hcmute.edu.sia.enums.AccountRole;
 import vn.hcmute.edu.sia.enums.OtpPurpose;
+import vn.hcmute.edu.sia.exception.InvalidResetTokenException;
 import vn.hcmute.edu.sia.enums.OtpVerificationStatus;
 import vn.hcmute.edu.sia.repository.AccountRepository;
 import vn.hcmute.edu.sia.repository.PasswordResetTokenRepository;
@@ -39,7 +40,6 @@ class ForgotPasswordServiceImplTest {
     private AccountRepository accountRepository;
     private PasswordResetTokenRepository passwordResetTokenRepository;
     private OtpService otpService;
-    private EmailService emailService;
     private PasswordEncoder passwordEncoder;
     private ChatSessionRegistry chatSessions;
     private ForgotPasswordServiceImpl forgotPasswordService;
@@ -49,7 +49,6 @@ class ForgotPasswordServiceImplTest {
         accountRepository = mock(AccountRepository.class);
         passwordResetTokenRepository = mock(PasswordResetTokenRepository.class);
         otpService = mock(OtpService.class);
-        emailService = mock(EmailService.class);
         passwordEncoder = new BCryptPasswordEncoder();
         chatSessions = mock(ChatSessionRegistry.class);
 
@@ -57,7 +56,6 @@ class ForgotPasswordServiceImplTest {
                 accountRepository,
                 passwordResetTokenRepository,
                 otpService,
-                emailService,
                 passwordEncoder,
                 chatSessions
         );
@@ -76,7 +74,9 @@ class ForgotPasswordServiceImplTest {
 
         assertNotNull(startResponse.message());
         assertNotNull(resendResponse.message());
-        verifyNoInteractions(otpService, emailService);
+        verify(otpService, times(2)).reserveForgotPasswordCooldown("missing@hcmute.edu.vn");
+        verify(otpService, never()).issueOtp(any(), any());
+        verify(otpService, never()).sendOtp(any());
     }
 
     @Test
@@ -152,7 +152,7 @@ class ForgotPasswordServiceImplTest {
                 .thenReturn(Optional.of(account.getEmail()));
         when(accountRepository.findByEmail(account.getEmail())).thenReturn(Optional.of(account));
 
-        assertThrows(IllegalArgumentException.class, () -> forgotPasswordService.resetPassword(
+        assertThrows(InvalidResetTokenException.class, () -> forgotPasswordService.resetPassword(
                 new ResetPasswordRequest("reset-token", "NewPass123", "NewPass123")
         ));
         verify(accountRepository, never()).save(any());

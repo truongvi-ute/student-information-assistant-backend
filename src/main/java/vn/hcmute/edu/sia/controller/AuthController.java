@@ -29,6 +29,7 @@ import vn.hcmute.edu.sia.dto.response.ForgotPasswordResponse;
 import vn.hcmute.edu.sia.dto.response.PasswordChangedResponse;
 import vn.hcmute.edu.sia.dto.response.PasswordResetResponse;
 import vn.hcmute.edu.sia.dto.response.RegistrationOtpResponse;
+import vn.hcmute.edu.sia.enums.OtpDeliveryStatus;
 import vn.hcmute.edu.sia.service.ForgotPasswordService;
 import vn.hcmute.edu.sia.service.ChangePasswordService;
 import vn.hcmute.edu.sia.service.RegisterService;
@@ -90,25 +91,27 @@ public class AuthController {
                 @Valid @RequestBody RegisterRequest request) {
                 RegistrationOtpResponse response = registerService.startRegistration(request);
 
-                return ResponseEntity
-                        .status(HttpStatus.ACCEPTED)
-                        .body(response);
+                return registrationResponse(response);
         }
 
         @PostMapping ("/register/resend-otp")
         public ResponseEntity<RegistrationOtpResponse> resendRegistrationOtp(
                 @Valid @RequestBody ResendRegistrationOtpRequest request){
-                RegistrationOtpResponse response = registerService.resendRegistrationOtp(request.email());
+                RegistrationOtpResponse response = registerService.resendRegistrationOtp(request.email(), request.registrationId());
 
-                return ResponseEntity
-                        .status(HttpStatus.ACCEPTED)
-                        .body(response);
+                return registrationResponse(response);
+        }
+
+        private ResponseEntity<RegistrationOtpResponse> registrationResponse(RegistrationOtpResponse response) {
+                HttpStatus status = response.deliveryStatus() == OtpDeliveryStatus.REJECTED
+                        ? HttpStatus.SERVICE_UNAVAILABLE : HttpStatus.ACCEPTED;
+                return ResponseEntity.status(status).body(response);
         }
 
         @PostMapping("/register/verify-otp")
         public ResponseEntity<Void> verifyRegistrationOtp(
                 @Valid @RequestBody VerifyRegisterOtpRequest request) {
-                registerService.verifyRegistrationOtp(request.email(), request.otp());
+                registerService.verifyRegistrationOtp(request.email(), request.registrationId(), request.otp());
 
                 return ResponseEntity
                         .status(HttpStatus.CREATED)

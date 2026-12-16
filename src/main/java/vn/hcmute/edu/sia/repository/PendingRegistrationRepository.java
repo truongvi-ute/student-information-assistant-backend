@@ -1,10 +1,13 @@
 package vn.hcmute.edu.sia.repository;
-import java.time.Duration;
+
 import java.util.Optional;
+import java.util.UUID;
+
 import vn.hcmute.edu.sia.dto.internal.PendingRegistration;
 
 public interface PendingRegistrationRepository {
-    void save(String email, PendingRegistration pendingRegistration, Duration ttl);
     Optional<PendingRegistration> findByEmail(String email);
-    void deleteByEmail(String email);
+    RemainingTime getRemainingTime(String email, UUID registrationId);
+
+    record RemainingTime(long registrationSeconds, long otpSeconds, long resendSeconds, long lockSeconds) {}
 }

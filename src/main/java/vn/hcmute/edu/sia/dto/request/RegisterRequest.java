@@ -33,5 +33,7 @@ public record RegisterRequest(
                 max = 500,
                 message = "Academic context must not exceed 500 characters"
         )
-        String academicContext
+        String academicContext,
+
+        UUID registrationId
 ) {}

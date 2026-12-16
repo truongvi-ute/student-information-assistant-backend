@@ -351,7 +351,7 @@ class AdminUserIntegrationTest {
 
     private ResetPasswordRequest resetRequest(Account student) {
         String email = student.getEmail();
-        String otp = otpService.issueOtp(email, OtpPurpose.FORGOT_PASSWORD);
+        String otp = otpService.issueOtp(email, OtpPurpose.FORGOT_PASSWORD).code();
         var verified = forgotPasswords.verifyForgotPasswordOtp(new VerifyForgotPasswordOtpRequest(email, otp));
         return new ResetPasswordRequest(verified.resetToken(), "Changed123", "Changed123");
     }
