@@ -25,6 +25,7 @@ public interface AdvisorProfileRepository extends JpaRepository<AdvisorProfile, 
             JOIN FETCH profile.department
             WHERE account.role = :role
               AND account.accessStatus = :status
+              AND profile.department.status = ACTIVE
             """)
     List<AdvisorProfile> findAllWithAccountAndDepartmentByAccountAccessStatus(
             @Param("role") AccountRole role,

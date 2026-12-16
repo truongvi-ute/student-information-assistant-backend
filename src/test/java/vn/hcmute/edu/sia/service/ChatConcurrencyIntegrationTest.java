@@ -47,6 +47,7 @@ import vn.hcmute.edu.sia.entity.DirectConversation;
 import vn.hcmute.edu.sia.entity.UserMessage;
 import vn.hcmute.edu.sia.enums.AccountAccessStatus;
 import vn.hcmute.edu.sia.enums.AccountRole;
+import vn.hcmute.edu.sia.enums.CatalogStatus;
 import vn.hcmute.edu.sia.exception.RecallWindowExpiredException;
 import vn.hcmute.edu.sia.repository.AccountRepository;
 import vn.hcmute.edu.sia.repository.AdvisorProfileRepository;
@@ -117,6 +118,8 @@ class ChatConcurrencyIntegrationTest {
         lenient().when(accountRepository.findById(advisorId1)).thenReturn(Optional.of(advisor1));
         lenient().when(accountRepository.findById(advisorId2)).thenReturn(Optional.of(advisor2));
         lenient().when(accountRepository.findAllById(any())).thenReturn(List.of(student, advisor1, advisor2));
+        lenient().when(advisorProfileRepository.existsByAccount_IdAndDepartment_Status(any(), eq(CatalogStatus.ACTIVE)))
+                .thenReturn(true);
         lenient().when(advisorProfileRepository.findAllWithAccountAndDepartmentByAccountIdIn(any(), eq(AccountRole.ADVISOR)))
                 .thenReturn(List.of());
     }
@@ -436,6 +439,79 @@ class ChatConcurrencyIntegrationTest {
                     assertThat(frame.destination()).isEqualTo("/queue/message-changes");
                 })
                 .noneMatch(frame -> "/queue/messages".equals(frame.destination()));
+    }
+
+    @Test
+    void inactiveDepartmentBlocksReopeningClearedChatUntilAdvisorReplies() {
+        var first = new SendChatMessageRequest(advisorId1, "Em chào thầy", "first");
+        chatService.sendPrivateMessage(studentId, first);
+        var history = chatService.getHistory(studentId, advisorId1, 0, 10);
+        chatService.clearConversation(studentId, history.conversationId(), null);
+        when(advisorProfileRepository.existsByAccount_IdAndDepartment_Status(advisorId1, CatalogStatus.ACTIVE))
+                .thenReturn(false);
+        messagingTemplate.sent.clear();
+
+        chatService.sendPrivateMessage(studentId, first);
+        var next = new SendChatMessageRequest(advisorId1, "Em cần tư vấn", "next");
+        assertThatThrownBy(() -> chatService.sendPrivateMessage(studentId, next))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        ex -> assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+        assertThat(messagingTemplate.sent).isEmpty();
+        assertThat(chatService.getConversations(studentId)).isEmpty();
+        assertThat(chatService.getHistory(advisorId1, studentId, 0, 10).messages()).hasSize(1);
+
+        chatService.sendPrivateMessage(advisorId1, new SendChatMessageRequest(studentId, "Chào em", "reply"));
+        chatService.sendPrivateMessage(studentId, next);
+        var resumed = chatService.getHistory(studentId, advisorId1, 0, 10);
+        assertThat(resumed.conversationId()).isEqualTo(history.conversationId());
+        assertThat(resumed.messages()).hasSize(2);
+        assertThat(chatService.getHistory(advisorId1, studentId, 0, 10).messages()).hasSize(3);
+    }
+
+    @Test
+    void reopeningAfterAdvisorRecallsOnlyReplyRequiresActiveDepartment() {
+        String id = conversationRepository.insert(new DirectConversation(studentId, advisorId1)).getId();
+        Instant cutoff = Instant.parse("2026-12-01T08:00:00Z");
+        serviceAt(cutoff).clearConversation(studentId, id, null);
+        var reply = messageRepository.save(msgAt(id, advisorId1, AccountRole.ADVISOR, "Chào em", cutoff.plusMillis(1)));
+        serviceAt(cutoff.plusSeconds(1)).recallMessage(advisorId1, reply.getId());
+        when(advisorProfileRepository.existsByAccount_IdAndDepartment_Status(advisorId1, CatalogStatus.ACTIVE))
+                .thenReturn(false, true);
+
+        var request = new SendChatMessageRequest(advisorId1, "Em cần tư vấn", "reopen");
+        assertThatThrownBy(() -> chatService.sendPrivateMessage(studentId, request))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        ex -> assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+        chatService.sendPrivateMessage(studentId, request);
+        assertThat(chatService.getHistory(studentId, advisorId1, 0, 10).messages()).hasSize(1);
+    }
+
+    @Test
+    void inactiveDepartmentBlocksNewSelectionButKeepsHistoryAndForwardRetry() {
+        AIConversation source = conversationRepository.insert(new AIConversation(studentId, "Học phí", null));
+        UserMessage question = new UserMessage(source.getId(), studentId, AccountRole.STUDENT, "Hạn đóng học phí?");
+        AIMessage answer = new AIMessage(source.getId(), "Ngày 15.", List.of(), null, question.getId());
+        messageRepository.saveAll(List.of(question, answer));
+        var sent = new ForwardAiMessageRequest(advisorId1, answer.getId(), null, "sent");
+        var original = chatService.forwardAiMessage(studentId, sent).message();
+
+        when(advisorProfileRepository.existsByAccount_IdAndDepartment_Status(any(), eq(CatalogStatus.ACTIVE)))
+                .thenReturn(false);
+
+        assertThatThrownBy(() -> chatService.sendPrivateMessage(studentId,
+                new SendChatMessageRequest(advisorId2, "Xin chào")))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        ex -> assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+        for (UUID id : List.of(advisorId1, advisorId2)) {
+            var forward = new ForwardAiMessageRequest(id, answer.getId(), null, "new");
+            assertThatThrownBy(() -> chatService.forwardAiMessage(studentId, forward))
+                    .isInstanceOfSatisfying(ResponseStatusException.class,
+                            ex -> assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+        }
+        assertThat(chatService.forwardAiMessage(studentId, sent).message().messageId()).isEqualTo(original.messageId());
+        assertThat(chatService.getHistory(advisorId1, studentId, 0, 10).messages()).hasSize(1);
+        assertThat(conversationRepository.findByStudentIdAndConversationType(studentId.toString(), "ADVISOR"))
+                .hasSize(1);
     }
 
     @Test

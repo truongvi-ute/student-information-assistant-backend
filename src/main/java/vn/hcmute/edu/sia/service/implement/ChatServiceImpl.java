@@ -168,6 +168,10 @@ public class ChatServiceImpl implements ChatService {
             }
         }
 
+        if (sender.getRole() == AccountRole.STUDENT && !isConversationVisible(conversation, senderId)) {
+            requireActiveDepartment(advisor);
+        }
+
         UserMessage message = new UserMessage(
                 conversation.getId(),
                 sender.getId(),
@@ -257,9 +261,13 @@ public class ChatServiceImpl implements ChatService {
         return conversationRepository.findByStudentIdAndAdvisorIdAndConversationType(
                         studentId.toString(), advisorId.toString(), "ADVISOR")
                 .filter(conv -> conv.getDeletedAt() == null)
-                .filter(conv -> conv.getAdvisorClearedAt() == null
-                        || mongoTemplate.exists(new Query(visibleHistoryCriteria(conv, advisorId)), ChatMessage.class))
+                .filter(conv -> isConversationVisible(conv, advisorId))
                 .isPresent();
+    }
+
+    private boolean isConversationVisible(DirectConversation conv, UUID viewerId) {
+        return conv.clearedAtFor(viewerId) == null
+                || mongoTemplate.exists(new Query(visibleHistoryCriteria(conv, viewerId)), ChatMessage.class);
     }
 
     @Override
@@ -805,6 +813,7 @@ public class ChatServiceImpl implements ChatService {
                         advisor
                 );
             }
+            requireActiveDepartment(advisor);
         }
 
         ChatMessage rawAiMessage = messageRepository.findById(sourceAiMessageId)
@@ -1217,6 +1226,12 @@ public class ChatServiceImpl implements ChatService {
                 || (role1 == AccountRole.STUDENT && role2 == AccountRole.ADVISOR);
     }
 
+    private void requireActiveDepartment(Account advisor) {
+        if (!advisorProfileRepository.existsByAccount_IdAndDepartment_Status(advisor.getId(), CatalogStatus.ACTIVE)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Advisor department is no longer active.");
+        }
+    }
+
     private DirectConversation getOrCreateConversation(
             Account student,
             Account advisor
@@ -1235,6 +1250,7 @@ public class ChatServiceImpl implements ChatService {
             return existing.get();
         }
 
+        requireActiveDepartment(advisor);
         try {
             return conversationRepository.insert(
                     new DirectConversation(

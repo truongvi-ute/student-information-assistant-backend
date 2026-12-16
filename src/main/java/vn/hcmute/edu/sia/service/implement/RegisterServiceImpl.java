@@ -15,6 +15,7 @@ import vn.hcmute.edu.sia.enums.OtpPurpose;
 import vn.hcmute.edu.sia.enums.OtpVerificationStatus;
 import vn.hcmute.edu.sia.enums.AccountAccessStatus;
 import vn.hcmute.edu.sia.enums.AccountRole;
+import vn.hcmute.edu.sia.enums.CatalogStatus;
 import vn.hcmute.edu.sia.exception.OtpVerificationLockedException;
 import vn.hcmute.edu.sia.repository.AccountRepository;
 import vn.hcmute.edu.sia.repository.PendingRegistrationRepository;
@@ -157,7 +158,7 @@ public class RegisterServiceImpl implements RegisterService {
         Major major = pendingRegistration.majorId() == null
                 ? null
                 : majorRepository
-                        .findById(pendingRegistration.majorId())
+                        .findByIdAndStatus(pendingRegistration.majorId(), CatalogStatus.ACTIVE)
                         .orElseThrow(() ->
                                 new IllegalArgumentException(
                                         "Major not found."
@@ -168,8 +169,8 @@ public class RegisterServiceImpl implements RegisterService {
                 pendingRegistration.educationSystemId() == null
                         ? null
                         : educationSystemRepository
-                                .findById(
-                                        pendingRegistration.educationSystemId()
+                                .findByIdAndStatus(
+                                        pendingRegistration.educationSystemId(), CatalogStatus.ACTIVE
                                 )
                                 .orElseThrow(() ->
                                         new IllegalArgumentException(
@@ -180,7 +181,7 @@ public class RegisterServiceImpl implements RegisterService {
         Cohort cohort = pendingRegistration.cohortId() == null
                 ? null
                 : cohortRepository
-                        .findById(pendingRegistration.cohortId())
+                        .findByIdAndStatus(pendingRegistration.cohortId(), CatalogStatus.ACTIVE)
                         .orElseThrow(() ->
                                 new IllegalArgumentException(
                                         "Cohort not found."
@@ -216,13 +217,13 @@ public class RegisterServiceImpl implements RegisterService {
             UUID educationSystemId,
             UUID cohortId
     ) {
-        if (majorId != null && !majorRepository.existsById(majorId)) {
+        if (majorId != null && !majorRepository.existsByIdAndStatus(majorId, CatalogStatus.ACTIVE)) {
             throw new IllegalArgumentException("Major not found.");
         }
-        if (educationSystemId != null && !educationSystemRepository.existsById(educationSystemId)) {
+        if (educationSystemId != null && !educationSystemRepository.existsByIdAndStatus(educationSystemId, CatalogStatus.ACTIVE)) {
             throw new IllegalArgumentException("Education system not found.");
         }
-        if (cohortId != null && !cohortRepository.existsById(cohortId)) {
+        if (cohortId != null && !cohortRepository.existsByIdAndStatus(cohortId, CatalogStatus.ACTIVE)) {
             throw new IllegalArgumentException("Cohort not found.");
         }
     }

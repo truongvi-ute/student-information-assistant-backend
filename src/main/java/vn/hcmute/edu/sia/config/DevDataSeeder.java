@@ -19,6 +19,7 @@ import vn.hcmute.edu.sia.entity.StudentProfile;
 import vn.hcmute.edu.sia.enums.AccountAccessStatus;
 import vn.hcmute.edu.sia.enums.AccountRole;
 import vn.hcmute.edu.sia.enums.CatalogStatus;
+import vn.hcmute.edu.sia.enums.CatalogType;
 import vn.hcmute.edu.sia.repository.AccountRepository;
 import vn.hcmute.edu.sia.repository.AdvisorProfileRepository;
 import vn.hcmute.edu.sia.repository.DepartmentRepository;
@@ -58,8 +59,6 @@ public class DevDataSeeder {
             }
 
             transactionTemplate.executeWithoutResult(transactionStatus -> {
-                Department department = findOrCreateTestDepartment(departmentRepository);
-
                 Account student = findOrCreateAccount(
                         accountRepository,
                         passwordEncoder,
@@ -78,21 +77,29 @@ public class DevDataSeeder {
                     ));
                 }
 
-                Account advisor = findOrCreateAccount(
-                        accountRepository,
-                        passwordEncoder,
-                        TEST_ADVISOR_EMAIL,
-                        "Test Advisor",
-                        AccountRole.ADVISOR,
-                        testPassword
-                );
-                if (!advisorProfileRepository.existsByAccount_Id(advisor.getId())) {
-                    advisorProfileRepository.save(new AdvisorProfile(
-                            advisor,
-                            department,
-                            "0900000000",
-                            "Local account for document upload testing"
-                    ));
+                boolean hasAdvisorProfile = accountRepository.findByEmail(TEST_ADVISOR_EMAIL)
+                        .map(account -> advisorProfileRepository.existsByAccount_Id(account.getId()))
+                        .orElse(false);
+                Department department = hasAdvisorProfile ? null : findOrCreateTestDepartment(departmentRepository);
+                if (!hasAdvisorProfile && department == null) {
+                    LOGGER.warn("Skipped test advisor because no active department is available");
+                } else {
+                    Account advisor = findOrCreateAccount(
+                            accountRepository,
+                            passwordEncoder,
+                            TEST_ADVISOR_EMAIL,
+                            "Test Advisor",
+                            AccountRole.ADVISOR,
+                            testPassword
+                    );
+                    if (department != null) {
+                        advisorProfileRepository.save(new AdvisorProfile(
+                                advisor,
+                                department,
+                                "0900000000",
+                                "Local account for document upload testing"
+                        ));
+                    }
                 }
 
                 findOrCreateAccount(
@@ -105,12 +112,7 @@ public class DevDataSeeder {
                 );
             });
 
-            LOGGER.info(
-                    "Ensured dev test accounts for student {}, advisor {}, and admin {}",
-                    TEST_STUDENT_EMAIL,
-                    TEST_ADVISOR_EMAIL,
-                    TEST_ADMIN_EMAIL
-            );
+            LOGGER.info("Finished seeding dev test accounts");
         };
     }
 
@@ -154,15 +156,16 @@ public class DevDataSeeder {
     }
 
     private Department findOrCreateTestDepartment(DepartmentRepository departmentRepository) {
-        List<Department> departments = departmentRepository.findAll();
-        return departments.stream()
-                .filter(item -> item.getStatus() == CatalogStatus.ACTIVE)
-                .findFirst()
-                .orElseGet(() -> departments.stream()
-                        .filter(item -> TEST_DEPARTMENT_NAME.equals(item.getName()))
-                        .findFirst()
-                        .orElseGet(() -> departmentRepository.save(
-                                new Department(TEST_DEPARTMENT_NAME)
-                        )));
+        departmentRepository.lockCatalogName(CatalogType.DEPARTMENT.name(), TEST_DEPARTMENT_NAME);
+        for (Department department : departmentRepository.findAllByStatus(CatalogStatus.ACTIVE)) {
+            var active = departmentRepository.findByIdAndStatus(department.getId(), CatalogStatus.ACTIVE);
+            if (active.isPresent()) {
+                return active.get();
+            }
+        }
+        if (departmentRepository.existsByCatalogName(TEST_DEPARTMENT_NAME, null)) {
+            return null;
+        }
+        return departmentRepository.save(new Department(TEST_DEPARTMENT_NAME));
     }
 }
