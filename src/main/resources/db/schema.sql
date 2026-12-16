@@ -24,10 +24,9 @@ CREATE TABLE majors (
 	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 
 	CONSTRAINT pk_majors PRIMARY KEY (major_id),
+	CONSTRAINT uq_majors_name UNIQUE (major_name),
 	CONSTRAINT chk_majors_status CHECK (status IN ('ACTIVE', 'INACTIVE'))
 );
-
-CREATE UNIQUE INDEX uq_majors_name ON majors (LOWER(BTRIM(major_name)));
 
 
 CREATE TABLE education_systems (
@@ -38,10 +37,9 @@ CREATE TABLE education_systems (
 	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 
 	CONSTRAINT pk_education_systems PRIMARY KEY (education_system_id),
+	CONSTRAINT uq_education_systems_name UNIQUE (education_system_name),
 	CONSTRAINT chk_education_systems_status CHECK (status IN ('ACTIVE', 'INACTIVE'))
 );
-
-CREATE UNIQUE INDEX uq_education_systems_name ON education_systems (LOWER(BTRIM(education_system_name)));
 
 
 CREATE TABLE cohorts (
@@ -52,10 +50,9 @@ CREATE TABLE cohorts (
 	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 
 	CONSTRAINT pk_cohorts PRIMARY KEY (cohort_id),
+	CONSTRAINT uq_cohorts_name UNIQUE (cohort_name),
 	CONSTRAINT chk_cohorts_status CHECK (status IN ('ACTIVE', 'INACTIVE'))
 );
-
-CREATE UNIQUE INDEX uq_cohorts_name ON cohorts (LOWER(BTRIM(cohort_name)));
 
 
 CREATE TABLE departments (
@@ -66,10 +63,9 @@ CREATE TABLE departments (
 	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 
 	CONSTRAINT pk_departments PRIMARY KEY (department_id),
+	CONSTRAINT uq_departments_name UNIQUE (department_name),
 	CONSTRAINT chk_departments_status CHECK (status IN ('ACTIVE', 'INACTIVE'))
 );
-
-CREATE UNIQUE INDEX uq_departments_name ON departments (LOWER(BTRIM(department_name)));
 
 
 CREATE TABLE student_profiles (

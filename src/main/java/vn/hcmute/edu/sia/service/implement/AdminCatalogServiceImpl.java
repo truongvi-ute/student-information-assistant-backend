@@ -50,13 +50,13 @@ public class AdminCatalogServiceImpl implements AdminCatalogService {
     @Override
     public AdminCatalogResponse create(CatalogType type, String name) {
         String value = validateName(type, name);
+        checkNameAvailable(type, value, null);
         CatalogItem item = switch (type) {
             case MAJOR -> majors.save(new Major(value));
             case EDUCATION_SYSTEM -> educationSystems.save(new EducationSystem(value));
             case COHORT -> cohorts.save(new Cohort(value));
             case DEPARTMENT -> departments.save(new Department(value));
         };
-        flushNameChange(type);
         return AdminCatalogResponse.from(item);
     }
 
@@ -64,8 +64,8 @@ public class AdminCatalogServiceImpl implements AdminCatalogService {
     public AdminCatalogResponse rename(CatalogType type, UUID id, String name) {
         String value = validateName(type, name);
         CatalogItem item = requireItem(type, id);
+        checkNameAvailable(type, value, id);
         item.rename(value);
-        flushNameChange(type);
         return AdminCatalogResponse.from(item);
     }
 
@@ -136,15 +136,12 @@ public class AdminCatalogServiceImpl implements AdminCatalogService {
         return value;
     }
 
-    private void flushNameChange(CatalogType type) {
-        try {
-            repository(type).flush();
-        } catch (DataIntegrityViolationException exception) {
-            if (exception.getCause() instanceof ConstraintViolationException violation
-                    && "23505".equals(violation.getSQLState())) {
-                throw new ResponseStatusException(HttpStatus.CONFLICT, "Catalog name already exists in this group.");
-            }
-            throw exception;
+    private void checkNameAvailable(CatalogType type, String name, UUID excludedId) {
+        CatalogRepository<?> repository = repository(type);
+        // Khóa tên trước khi kiểm tra vì tên mới chưa có bản ghi để khóa.
+        repository.lockCatalogName(type.name(), name);
+        if (repository.existsByCatalogName(name, excludedId)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Catalog name already exists in this group.");
         }
     }
 }

@@ -25,6 +25,18 @@ public interface CatalogRepository<T extends CatalogItem> extends JpaRepository<
             """)
     Page<T> search(String keyword, CatalogStatus status, Pageable pageable);
 
+    @Query(value = """
+            SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(:groupName || ':' || lower(:name), 0))
+            """, nativeQuery = true)
+    void lockCatalogName(String groupName, String name);
+
+    @Query("""
+            select count(c) > 0 from #{#entityName} c
+            where lower(trim(c.name)) = lower(:name)
+              and (:excludedId is null or c.id <> :excludedId)
+            """)
+    boolean existsByCatalogName(String name, UUID excludedId);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select c from #{#entityName} c where c.id = :id")
     Optional<T> findByIdForUpdate(UUID id);
