@@ -1,5 +1,6 @@
 package vn.hcmute.edu.sia.service;
 
+import com.mongodb.MongoWriteException;
 import java.lang.reflect.Field;
 import java.time.Duration;
 import java.util.List;
@@ -13,6 +14,8 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.SliceImpl;
@@ -57,6 +60,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -209,6 +214,50 @@ class AiChatbotServiceImplTest {
         assertThat(turn.aiMessage().citations().getFirst().originalFilename()).isEqualTo("quy_che_2026.pdf");
 
         verify(mongoTemplate).updateFirst(any(Query.class), any(Update.class), eq(AIConversation.class));
+    }
+
+    @Test
+    void askQuestion_MessageWriteFailureDoesNotReportSuccessOrUpdateSummary() {
+        AIConversation conversation = new AIConversation(studentId, null, null);
+        when(accountRepository.findById(studentId)).thenReturn(Optional.of(activeStudent));
+        when(conversationRepository.findByIdAndStudentIdAndConversationTypeAndDeletedAtIsNull(
+                conversation.getId(), studentId.toString(), "AI"
+        )).thenReturn(Optional.of(conversation));
+        when(aiServiceClient.chat(any())).thenReturn(new AiServiceChatResponse("Q1", "A1", List.of()));
+        var failure = new DataAccessResourceFailureException("Message write failed");
+        when(messageRepository.saveAll(anyList())).thenThrow(failure);
+        when(messageRepository.findAllById(anyList()))
+                .thenThrow(new DataAccessResourceFailureException("Cannot verify write"));
+
+        assertThatThrownBy(() -> aiChatbotService.askQuestion(
+                studentId, conversation.getId(), new SendAiMessageRequest("Q1", null)
+        )).isInstanceOfSatisfying(ResponseStatusException.class, ex -> {
+            assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+            assertThat(ex.getCause()).isSameAs(failure);
+        });
+        verify(messageRepository, never()).deleteById(any());
+        verifyNoInteractions(mongoTemplate);
+    }
+
+    @Test
+    void askQuestion_RejectedAnswerRemovesOnlyItsOwnUnansweredQuestion() {
+        AIConversation conversation = new AIConversation(studentId, null, null);
+        when(accountRepository.findById(studentId)).thenReturn(Optional.of(activeStudent));
+        when(conversationRepository.findByIdAndStudentIdAndConversationTypeAndDeletedAtIsNull(
+                conversation.getId(), studentId.toString(), "AI"
+        )).thenReturn(Optional.of(conversation));
+        when(aiServiceClient.chat(any())).thenReturn(new AiServiceChatResponse("Q1", "A1", List.of()));
+        ArgumentCaptor<List<ChatMessage>> turn = ArgumentCaptor.captor();
+        var failure = new DataIntegrityViolationException("Rejected answer", mock(MongoWriteException.class));
+        when(messageRepository.saveAll(turn.capture())).thenThrow(failure);
+        when(messageRepository.findAllById(anyList())).thenAnswer(invocation -> List.of(turn.getValue().getFirst()));
+
+        assertThatThrownBy(() -> aiChatbotService.askQuestion(
+                studentId, conversation.getId(), new SendAiMessageRequest("Q1", null)
+        )).isInstanceOfSatisfying(ResponseStatusException.class,
+                ex -> assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE));
+        verify(messageRepository).deleteById(turn.getValue().getFirst().getId());
+        verifyNoInteractions(mongoTemplate);
     }
 
     @Test
