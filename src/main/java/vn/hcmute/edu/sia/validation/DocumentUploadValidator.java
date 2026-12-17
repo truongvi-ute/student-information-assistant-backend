@@ -9,12 +9,13 @@ import java.util.zip.ZipException;
 import java.util.zip.ZipInputStream;
 
 import org.springframework.stereotype.Component;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.multipart.MultipartFile;
+import vn.hcmute.edu.sia.entity.Document;
 
 @Component
 public class DocumentUploadValidator {
 
-    private static final long MAX_FILE_SIZE_BYTES = 20_971_520L;
     private static final long MAX_DOCX_EXPANDED_SIZE_BYTES = 134_217_728L;
     private static final String PDF_MIME_TYPE = "application/pdf";
     private static final String DOCX_MIME_TYPE =
@@ -50,8 +51,8 @@ public class DocumentUploadValidator {
         if (file == null || file.isEmpty()) {
             throw new IllegalArgumentException("A non-empty document file is required");
         }
-        if (file.getSize() > MAX_FILE_SIZE_BYTES) {
-            throw new IllegalArgumentException("Document size must not exceed 20 MiB");
+        if (file.getSize() > Document.MAX_SIZE_BYTES) {
+            throw new MaxUploadSizeExceededException(Document.MAX_SIZE_BYTES);
         }
 
         String filename = getSafeFilename(file.getOriginalFilename());
