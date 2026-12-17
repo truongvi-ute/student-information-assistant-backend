@@ -246,12 +246,14 @@ Loi thuong gap: reset token sai/het han, password khong dung policy, confirm pas
 
 | API | Quyền và dữ liệu gửi lên | Kết quả |
 | --- | --- | --- |
-| `POST /api/documents` | Tư vấn viên gửi multipart gồm `file` (PDF/DOCX tối đa 20 MiB), `title`, `description`, `allowDownload` (mặc định `true`) | `201` tạo bản nháp `DRAFT / NOT_INDEXED` |
+| `POST /api/documents` | Tư vấn viên gửi multipart gồm `file` (PDF/DOCX tối đa 50 MiB), `title`, `description`, `allowDownload` (mặc định `true`) | `201` tạo bản nháp `DRAFT / NOT_INDEXED` |
 | `PUT /api/documents/{id}/draft` | Tư vấn viên sở hữu bản nháp chưa có yêu cầu chờ duyệt gửi JSON gồm `title`, `description`, `allowDownload` | `204` cập nhật bản nháp |
 | `POST /api/document-requests/documents/{id}` | Tư vấn viên sở hữu bản nháp gửi yêu cầu ADD | `201` trả mã yêu cầu |
 | `POST /api/document-requests/{requestId}/approve` | Quản trị viên duyệt ADD đang chờ | `204` chuyển tài liệu sang `DRAFT / PROCESSING` |
 
 Trường `description` bắt buộc và có độ dài từ 1 đến 2.000 ký tự Unicode sau khi bỏ khoảng trắng hai đầu. Nếu mô tả không hợp lệ, cả bốn API trên đều trả `400`. Khi đó, yêu cầu `ADD` đang chờ duyệt vẫn giữ trạng thái `PENDING`.
+
+Với cơ sở dữ liệu đang giới hạn 20 MiB, chạy [document-upload-size-limit.sql](src/main/resources/db/document-upload-size-limit.sql) một lần trước khi triển khai Backend. API trả `413` khi tệp vượt quá 50 MiB.
 
 API tải lên trả `409` với `code` là `DOCUMENT_DUPLICATE` nếu SHA-256 của tệp trùng với bất kỳ tài liệu nào trong hệ thống, kể cả tài liệu `ARCHIVED`.
 
