@@ -210,7 +210,7 @@ class AdminCatalogIntegrationTest {
         catalogs.rename(CatalogType.MAJOR, major.id(), "Kỹ thuật mới");
         catalogs.updateStatus(CatalogType.MAJOR, major.id(), CatalogStatus.INACTIVE);
         assertThat(users.getUser(student.getId()).majorName()).isEqualTo("Kỹ thuật mới");
-        var request = new RegisterRequest("An", "new@example.com", "Pass1234", major.id(), null, null, null);
+        var request = new RegisterRequest("An", "new@example.com", "Pass1234", major.id(), null, null, null, null);
         assertThatThrownBy(() -> registration.startRegistration(request)).isInstanceOf(IllegalArgumentException.class);
         mvc.perform(delete(API + "MAJOR/" + major.id()).header("Authorization", admin))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.message")

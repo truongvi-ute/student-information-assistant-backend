@@ -20,7 +20,6 @@ import vn.hcmute.edu.sia.entity.StudentProfile;
 import vn.hcmute.edu.sia.enums.AccountAccessStatus;
 import vn.hcmute.edu.sia.enums.AccountRole;
 import vn.hcmute.edu.sia.enums.CatalogStatus;
-import vn.hcmute.edu.sia.enums.OtpPurpose;
 import vn.hcmute.edu.sia.enums.OtpVerificationStatus;
 import vn.hcmute.edu.sia.repository.AccountRepository;
 import vn.hcmute.edu.sia.repository.CohortRepository;
@@ -39,7 +38,6 @@ class RegisterServiceImplTest {
     private CohortRepository cohortRepository;
     private StudentProfileRepository studentProfileRepository;
     private OtpService otpService;
-    private EmailService emailService;
     private RegisterServiceImpl registerService;
 
     @BeforeEach
@@ -51,7 +49,6 @@ class RegisterServiceImplTest {
         cohortRepository = mock(CohortRepository.class);
         studentProfileRepository = mock(StudentProfileRepository.class);
         otpService = mock(OtpService.class);
-        emailService = mock(EmailService.class);
 
         registerService = new RegisterServiceImpl(
                 accountRepository,
@@ -61,7 +58,6 @@ class RegisterServiceImplTest {
                 cohortRepository,
                 studentProfileRepository,
                 otpService,
-                emailService,
                 new BCryptPasswordEncoder()
         );
     }
@@ -75,6 +71,7 @@ class RegisterServiceImplTest {
                 null,
                 null,
                 null,
+                null,
                 null
         );
 
@@ -82,7 +79,7 @@ class RegisterServiceImplTest {
                 IllegalArgumentException.class,
                 () -> registerService.startRegistration(request)
         );
-        verifyNoInteractions(otpService, emailService);
+        verifyNoInteractions(otpService);
     }
 
     @Test
@@ -98,6 +95,7 @@ class RegisterServiceImplTest {
                 invalidMajorId,
                 null,
                 null,
+                null,
                 null
         );
 
@@ -106,7 +104,7 @@ class RegisterServiceImplTest {
                 () -> registerService.startRegistration(request)
         );
         assertEquals("Major not found.", ex.getMessage());
-        verifyNoInteractions(otpService, emailService);
+        verifyNoInteractions(otpService);
     }
 
     @Test
@@ -114,14 +112,15 @@ class RegisterServiceImplTest {
         String email = "student@hcmute.edu.vn";
         UUID cohortId = UUID.randomUUID();
         PendingRegistration pending = new PendingRegistration(
+                UUID.randomUUID(),
                 "Nguyen Van A", email, "encoded-hash", null, null, cohortId, null
         );
         when(pendingRegistrationRepository.findByEmail(email)).thenReturn(Optional.of(pending));
-        when(otpService.verifyOtp(email, OtpPurpose.REGISTER, "123456"))
+        when(otpService.verifyRegistrationOtp(email, pending.registrationId(), "123456"))
                 .thenReturn(new OtpVerificationResult(OtpVerificationStatus.VERIFIED, 0));
         when(cohortRepository.findByIdAndStatus(cohortId, CatalogStatus.ACTIVE)).thenReturn(Optional.empty());
 
-        assertThrows(IllegalArgumentException.class, () -> registerService.verifyRegistrationOtp(email, "123456"));
+        assertThrows(IllegalArgumentException.class, () -> registerService.verifyRegistrationOtp(email, pending.registrationId(), "123456"));
 
         verify(cohortRepository).findByIdAndStatus(cohortId, CatalogStatus.ACTIVE);
         verify(accountRepository, never()).save(any());
@@ -129,8 +128,9 @@ class RegisterServiceImplTest {
     }
 
     @Test
-    void verifyRegistrationOtp_ValidOtp_CreatesStudentAccountAndDeletesPending() {
+    void verifyRegistrationOtp_ValidOtp_CreatesStudentAccount() {
         PendingRegistration pending = new PendingRegistration(
+                UUID.randomUUID(),
                 "Nguyen Van A",
                 "student@hcmute.edu.vn",
                 "encoded-hash",
@@ -141,12 +141,12 @@ class RegisterServiceImplTest {
         );
         when(pendingRegistrationRepository.findByEmail("student@hcmute.edu.vn"))
                 .thenReturn(Optional.of(pending));
-        when(otpService.verifyOtp("student@hcmute.edu.vn", OtpPurpose.REGISTER, "123456"))
+        when(otpService.verifyRegistrationOtp("student@hcmute.edu.vn", pending.registrationId(), "123456"))
                 .thenReturn(new OtpVerificationResult(OtpVerificationStatus.VERIFIED, 0));
         when(accountRepository.existsByEmail("student@hcmute.edu.vn")).thenReturn(false);
         when(accountRepository.save(any(Account.class))).thenAnswer(inv -> inv.getArgument(0));
 
-        registerService.verifyRegistrationOtp("  STUDENT@hcmute.edu.vn ", "123456");
+        registerService.verifyRegistrationOtp("  STUDENT@hcmute.edu.vn ", pending.registrationId(), "123456");
 
         ArgumentCaptor<Account> accountCaptor = ArgumentCaptor.forClass(Account.class);
         verify(accountRepository).save(accountCaptor.capture());
@@ -157,6 +157,6 @@ class RegisterServiceImplTest {
         assertFalse(savedAccount.isPasswordChangeRequired());
 
         verify(studentProfileRepository).save(any(StudentProfile.class));
-        verify(pendingRegistrationRepository).deleteByEmail("student@hcmute.edu.vn");
+        verify(otpService).verifyRegistrationOtp("student@hcmute.edu.vn", pending.registrationId(), "123456");
     }
 }
