@@ -66,6 +66,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
@@ -300,6 +301,36 @@ class DocumentRagRequestPostgresIntegrationTest {
 
         assertThat(documentRepository.existsById(doc.getId())).isFalse();
         verify(documentStorageService).delete(doc.getStoragePath());
+    }
+
+    @Test
+    void uploadAcceptsExactlyFiftyMiB() throws IOException {
+        var file = spy(pdf("limit.pdf"));
+        when(file.getSize()).thenReturn(52_428_800L);
+        var stored = storedFile(file, "a".repeat(64));
+        when(documentStorageService.store(file, "application/pdf")).thenReturn(stored);
+
+        var draft = documentService.uploadDocument(advisor.getId(),
+                new UploadDocumentRequest(file, "Quy chế", "Mô tả", true));
+
+        assertThat(draft.sizeBytes()).isEqualTo(52_428_800L);
+        assertThat(documentRepository.findById(draft.documentId())).isPresent();
+    }
+
+    @Test
+    void uploadRejectsOneByteOverFiftyMiBBeforeStorage() throws Exception {
+        MockMvc mvc = MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).build();
+        var file = spy(pdf("oversize.pdf"));
+        when(file.getSize()).thenReturn(52_428_801L);
+
+        mvc.perform(multipart("/api/documents")
+                        .file(file).param("title", "Quy chế").param("description", "Mô tả")
+                        .header("Authorization", "Bearer " + tokens.issue(advisor).accessToken()))
+                .andExpect(status().is(413))
+                .andExpect(jsonPath("$.message").value("Document size must not exceed 50 MiB."));
+
+        verify(documentStorageService, never()).store(any(), any());
+        assertThat(documentRepository.count()).isZero();
     }
 
     @Test
