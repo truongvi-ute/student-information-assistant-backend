@@ -45,6 +45,7 @@ import vn.hcmute.edu.sia.dto.request.CreateAdvisorRequest;
 import vn.hcmute.edu.sia.dto.request.LoginRequest;
 import vn.hcmute.edu.sia.dto.request.ResetPasswordRequest;
 import vn.hcmute.edu.sia.dto.request.VerifyForgotPasswordOtpRequest;
+import vn.hcmute.edu.sia.dto.response.CreateAdvisorResponse;
 import vn.hcmute.edu.sia.dto.response.LoginResponse;
 import vn.hcmute.edu.sia.entity.Account;
 import vn.hcmute.edu.sia.entity.Cohort;
@@ -62,6 +63,7 @@ import vn.hcmute.edu.sia.security.ChatSessionRegistry;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasItem;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
@@ -73,6 +75,7 @@ import static org.springframework.security.test.web.servlet.setup.SecurityMockMv
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -125,6 +128,9 @@ class AdminUserIntegrationTest {
     @Test
     void studentsAndAdvisorsCannotManageOtherUsers() throws Exception {
         mvc.perform(get(USERS)).andExpect(status().isUnauthorized());
+        mvc.perform(post(USERS + "/advisors")
+                        .contentType("application/json").content(advisorBody("guest@example.com")))
+                .andExpect(status().isUnauthorized());
         Account student = createAccount(AccountRole.STUDENT);
         Account advisor = createAccount(AccountRole.ADVISOR);
         for (Account actor : List.of(student, advisor)) {
@@ -211,59 +217,79 @@ class AdminUserIntegrationTest {
         mvc.perform(get("/api/chat/departments").header("Authorization", authorization))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[*].id").value(hasItem(department.getId().toString())));
-        mvc.perform(post(USERS + "/advisors").header("Authorization", authorization)
+        String response = mvc.perform(post(USERS + "/advisors").header("Authorization", authorization)
                         .contentType("application/json").content(advisorBody(" " + email.toUpperCase() + " ")))
                 .andExpect(status().isCreated())
+                .andExpect(header().string("Cache-Control", containsString("no-store")))
                 .andExpect(jsonPath("$.email").value(email))
+                .andExpect(jsonPath("$.fullName").value("Tư vấn viên"))
+                .andExpect(jsonPath("$.initialPassword").isNotEmpty())
+                .andExpect(jsonPath("$.passwordHash").doesNotExist())
+                .andReturn().getResponse().getContentAsString();
+        CreateAdvisorResponse created = objectMapper.readValue(response, CreateAdvisorResponse.class);
+        String password = created.initialPassword();
+        assertThat(created.toString()).doesNotContain(password);
+        Account advisor = accounts.findByEmail(email).orElseThrow();
+        assertThat(created.id()).isEqualTo(advisor.getId());
+        assertThat(encoder.matches(password, advisor.getPasswordHash())).isTrue();
+        assertThat(profiles.existsByAccount_Id(advisor.getId())).isTrue();
+        mvc.perform(get(USERS + "/{id}", advisor.getId()).header("Authorization", authorization))
+                .andExpect(status().isOk())
                 .andExpect(jsonPath("$.role").value("ADVISOR"))
                 .andExpect(jsonPath("$.status").value("ACTIVE"))
                 .andExpect(jsonPath("$.departmentName").value(department.getName()))
                 .andExpect(jsonPath("$.mustChangePassword").value(true))
                 .andExpect(jsonPath("$.passwordHash").doesNotExist())
                 .andExpect(jsonPath("$.initialPassword").doesNotExist());
-        Account advisor = accounts.findByEmail(email).orElseThrow();
-        assertThat(encoder.matches("Demo1234", advisor.getPasswordHash())).isTrue();
-        assertThat(profiles.existsByAccount_Id(advisor.getId())).isTrue();
-        mvc.perform(get(USERS + "/{id}", advisor.getId()).header("Authorization", authorization))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.departmentName").value(department.getName()))
-                .andExpect(jsonPath("$.passwordHash").doesNotExist());
-        String token = login(email, "Demo1234", true);
-        String secondToken = login(email, "Demo1234", true);
+        String token = login(email, password, true);
+        String secondToken = login(email, password, true);
         mvc.perform(get("/api/users/me").header("Authorization", token)).andExpect(status().isOk());
         mvc.perform(get("/api/chat/departments").header("Authorization", token)).andExpect(status().isForbidden());
         mvc.perform(post("/api/auth/change-password").header("Authorization", token)
                         .contentType("application/json").content("""
-                        {"currentPassword":"Demo1234","newPassword":"Changed123","confirmPassword":"Changed123"}
-                        """)).andExpect(status().isOk());
+                        {"currentPassword":"%s","newPassword":"Changed123","confirmPassword":"Changed123"}
+                        """.formatted(password))).andExpect(status().isOk());
         mvc.perform(get("/api/users/me").header("Authorization", token)).andExpect(status().isUnauthorized());
         mvc.perform(get("/api/users/me").header("Authorization", secondToken)).andExpect(status().isUnauthorized());
+        mvc.perform(post("/api/auth/login").header("Origin", "http://localhost:3000")
+                        .contentType("application/json").content("""
+                        {"email":"%s","password":"%s"}
+                        """.formatted(email, password)))
+                .andExpect(status().isUnauthorized());
         String newToken = login(email, "Changed123", false);
         mvc.perform(get("/api/chat/departments").header("Authorization", newToken))
                 .andExpect(status().isOk());
     }
 
     @Test
-    void checksUtf8BytesBeforeEncodingTemporaryPassword() throws Exception {
+    void ignoresInitialPasswordSuppliedByLegacyClient() throws Exception {
         String email = UUID.randomUUID() + "@example.com";
-        mvc.perform(post(USERS + "/advisors").header("Authorization", authorization)
-                        .contentType("application/json").content(advisorBody(email).replace("Demo1234", "Đ".repeat(36) + "1")))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.message").value("Password must not exceed 72 UTF-8 bytes."));
-        assertThat(accounts.existsByEmail(email)).isFalse();
+        String body = advisorBody(email).replace("{", "{\"initialPassword\":\"Demo1234\",");
+        createAdvisor(body, 201);
+        Account advisor = accounts.findByEmail(email).orElseThrow();
+        assertThat(encoder.matches("Demo1234", advisor.getPasswordHash())).isFalse();
+    }
 
-        String password = "Đ".repeat(35) + "12";
-        createAdvisor(advisorBody(email).replace("Demo1234", password), 201);
-        login(email, password, true);
+    @Test
+    void doesNotExposeCredentialsWhenListingOrBlockingAdvisor() throws Exception {
+        String email = UUID.randomUUID() + "@example.com";
+        createAdvisor(advisorBody(email), 201);
+        Account advisor = accounts.findByEmail(email).orElseThrow();
+        mvc.perform(get(USERS).header("Authorization", authorization).param("keyword", email))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].email").value(email))
+                .andExpect(jsonPath("$.content[0].initialPassword").doesNotExist())
+                .andExpect(jsonPath("$.content[0].passwordHash").doesNotExist());
+        updateStatus(advisor, "BLOCKED", 200);
     }
 
     @Test
     void rejectsInvalidInputAndExistingEmail() throws Exception {
         String email = UUID.randomUUID() + "@example.com";
         createAdvisor(advisorBody(admin.getEmail()), 409);
-        createAdvisor(advisorBody(email).replace("Demo1234", "abc"), 400);
-        createAdvisor(advisorBody(email).replace("Demo1234", "a1" + "a".repeat(71)), 400);
-        createAdvisor(advisorBody(email).replace("Demo1234", "ộ".repeat(30) + "1"), 400);
+        createAdvisor(advisorBody("invalid-email"), 400);
+        createAdvisor(advisorBody(email).replace("Tư vấn viên", " "), 400);
+        createAdvisor(advisorBody(email).replace("Tư vấn viên", "a".repeat(151)), 400);
         createAdvisor(advisorBody(email).replace("{", "{\"phoneNumber\":\"123\","), 400);
         createAdvisor(advisorBody(email).replace(department.getId().toString(), UUID.randomUUID().toString()), 400);
         department.deactivate();
@@ -276,7 +302,7 @@ class AdminUserIntegrationTest {
     void profileFailureRollsBackAdvisorCreation() {
         String email = UUID.randomUUID() + "@example.com";
         CreateAdvisorRequest request = new CreateAdvisorRequest(
-                "Tư vấn viên", email, department.getId(), "Demo1234", null, null);
+                "Tư vấn viên", email, department.getId(), null, null);
         doThrow(new DataIntegrityViolationException("Could not save advisor profile")).when(profiles).save(any());
 
         assertThatThrownBy(() -> users.createAdvisor(request))
@@ -693,20 +719,29 @@ class AdminUserIntegrationTest {
 
     private int createAtBarrier(CyclicBarrier start, String email) throws Exception {
         start.await(10, TimeUnit.SECONDS);
-        return mvc.perform(post(USERS + "/advisors").header("Authorization", authorization)
-                        .contentType("application/json").content(advisorBody(email)))
-                .andReturn().getResponse().getStatus();
+        return createAdvisor(advisorBody(email));
     }
 
     private void createAdvisor(String body, int expectedStatus) throws Exception {
-        mvc.perform(post(USERS + "/advisors").header("Authorization", authorization)
+        assertThat(createAdvisor(body)).isEqualTo(expectedStatus);
+    }
+
+    private int createAdvisor(String body) throws Exception {
+        var result = mvc.perform(post(USERS + "/advisors").header("Authorization", authorization)
                         .contentType("application/json").content(body))
-                .andExpect(status().is(expectedStatus));
+                .andExpect(jsonPath("$.passwordHash").doesNotExist());
+        int status = result.andReturn().getResponse().getStatus();
+        if (status == 201) {
+            result.andExpect(jsonPath("$.initialPassword").isNotEmpty());
+        } else {
+            result.andExpect(jsonPath("$.initialPassword").doesNotExist());
+        }
+        return status;
     }
 
     private String advisorBody(String email) {
         return """
-                {"fullName":"Tư vấn viên","email":"%s","departmentId":"%s","initialPassword":"Demo1234"}
+                {"fullName":"Tư vấn viên","email":"%s","departmentId":"%s"}
                 """.formatted(email, department.getId());
     }
 
@@ -733,6 +768,8 @@ class AdminUserIntegrationTest {
     private void updateStatus(Account account, String status, int expected) throws Exception {
         mvc.perform(patch(USERS + "/{id}/status", account.getId()).header("Authorization", authorization)
                         .contentType("application/json").content("{\"status\":\"" + status + "\"}"))
-                .andExpect(status().is(expected));
+                .andExpect(status().is(expected))
+                .andExpect(jsonPath("$.initialPassword").doesNotExist())
+                .andExpect(jsonPath("$.passwordHash").doesNotExist());
     }
 }

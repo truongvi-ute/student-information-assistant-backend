@@ -6,6 +6,7 @@ import org.springframework.data.domain.Page;
 import vn.hcmute.edu.sia.dto.request.CreateAdvisorRequest;
 import vn.hcmute.edu.sia.dto.response.AdminUserResponse;
 import vn.hcmute.edu.sia.dto.response.AdminUserSummary;
+import vn.hcmute.edu.sia.dto.response.CreateAdvisorResponse;
 import vn.hcmute.edu.sia.enums.AccountAccessStatus;
 import vn.hcmute.edu.sia.enums.AccountRole;
 
@@ -14,7 +15,7 @@ public interface AdminUserService {
 
     AdminUserResponse getUser(UUID id);
 
-    AdminUserResponse createAdvisor(CreateAdvisorRequest request);
+    CreateAdvisorResponse createAdvisor(CreateAdvisorRequest request);
 
     AdminUserResponse updateStatus(UUID id, AccountAccessStatus status);
 

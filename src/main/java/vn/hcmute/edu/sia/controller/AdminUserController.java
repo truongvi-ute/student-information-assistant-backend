@@ -21,6 +21,7 @@ import vn.hcmute.edu.sia.dto.request.CreateAdvisorRequest;
 import vn.hcmute.edu.sia.dto.request.UpdateAccountStatusRequest;
 import vn.hcmute.edu.sia.dto.response.AdminUserResponse;
 import vn.hcmute.edu.sia.dto.response.AdminUserSummary;
+import vn.hcmute.edu.sia.dto.response.CreateAdvisorResponse;
 import vn.hcmute.edu.sia.enums.AccountAccessStatus;
 import vn.hcmute.edu.sia.enums.AccountRole;
 import vn.hcmute.edu.sia.service.AdminUserService;
@@ -51,7 +52,7 @@ public class AdminUserController {
 
     @PostMapping("/advisors")
     @ResponseStatus(HttpStatus.CREATED)
-    public AdminUserResponse createAdvisor(@Valid @RequestBody CreateAdvisorRequest request) {
+    public CreateAdvisorResponse createAdvisor(@Valid @RequestBody CreateAdvisorRequest request) {
         return adminUserService.createAdvisor(request);
     }
 

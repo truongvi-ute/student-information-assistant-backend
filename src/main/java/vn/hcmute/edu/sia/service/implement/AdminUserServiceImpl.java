@@ -20,6 +20,7 @@ import org.springframework.web.server.ResponseStatusException;
 import vn.hcmute.edu.sia.dto.request.CreateAdvisorRequest;
 import vn.hcmute.edu.sia.dto.response.AdminUserResponse;
 import vn.hcmute.edu.sia.dto.response.AdminUserSummary;
+import vn.hcmute.edu.sia.dto.response.CreateAdvisorResponse;
 import vn.hcmute.edu.sia.entity.Account;
 import vn.hcmute.edu.sia.entity.AdvisorProfile;
 import vn.hcmute.edu.sia.entity.Department;
@@ -73,16 +74,16 @@ public class AdminUserServiceImpl implements AdminUserService {
 
     @Override
     @Transactional
-    public AdminUserResponse createAdvisor(CreateAdvisorRequest request) {
-        PasswordPolicy.validate(request.initialPassword());
+    public CreateAdvisorResponse createAdvisor(CreateAdvisorRequest request) {
         if (accountRepository.existsByEmail(request.email())) {
             throw duplicateEmail();
         }
         Department department = departmentRepository.findByIdAndStatus(request.departmentId(), CatalogStatus.ACTIVE)
                 .orElseThrow(() -> new IllegalArgumentException("Department not found or inactive."));
 
+        String initialPassword = PasswordPolicy.generateInitialPassword();
         Account advisor = new Account(
-                request.fullName(), request.email(), passwordEncoder.encode(request.initialPassword()),
+                request.fullName(), request.email(), passwordEncoder.encode(initialPassword),
                 AccountRole.ADVISOR, AccountAccessStatus.ACTIVE, true
         );
         AdvisorProfile profile = new AdvisorProfile(advisor, department, request.phoneNumber(), request.note());
@@ -96,7 +97,7 @@ public class AdminUserServiceImpl implements AdminUserService {
             throw exception;
         }
         advisorProfileRepository.save(profile);
-        return getUser(advisor.getId());
+        return new CreateAdvisorResponse(advisor.getId(), advisor.getFullName(), advisor.getEmail(), initialPassword);
     }
 
     @Override
