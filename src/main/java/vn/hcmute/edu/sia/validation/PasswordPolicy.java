@@ -1,14 +1,31 @@
 package vn.hcmute.edu.sia.validation;
 
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 
 public final class PasswordPolicy {
 
     private static final int MIN_LENGTH = 6;
     private static final int MAX_LENGTH = 72;
     private static final int BCRYPT_MAX_BYTES = 72;
+    private static final int INITIAL_PASSWORD_LENGTH = 16;
+    private static final String ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+    private static final SecureRandom RANDOM = new SecureRandom();
 
     private PasswordPolicy() {
+    }
+
+    public static String generateInitialPassword() {
+        String password;
+        do {
+            StringBuilder candidate = new StringBuilder(INITIAL_PASSWORD_LENGTH);
+            for (int i = 0; i < INITIAL_PASSWORD_LENGTH; i++) {
+                candidate.append(ALPHABET.charAt(RANDOM.nextInt(ALPHABET.length())));
+            }
+            password = candidate.toString();
+        } while (!containsLetter(password) || !containsDigit(password));
+        validate(password);
+        return password;
     }
 
     public static void validate(String password) {
