@@ -637,6 +637,8 @@ class AiChatbotServiceImplTest {
     @Test
     @DisplayName("Khách hỏi nối tiếp truyền history từ Redis sang AI-Service và giữ tối đa 4 tin gần nhất")
     void askGuestQuestion_SecondTurn_ForwardsPreviousHistoryToAiService() {
+        when(guestChatSessionRepository.tryLockTurn(any(), any())).thenReturn(true);
+        when(guestChatSessionRepository.saveTurn(any(), any(), any(), any())).thenReturn(true);
         List<AiServiceChatHistoryMessage> turn1History = List.of(
                 new AiServiceChatHistoryMessage("user", "Ngành CNTT học bao nhiêu tín chỉ?"),
                 new AiServiceChatHistoryMessage("assistant", "Ngành CNTT có 150 tín chỉ.")
@@ -658,8 +660,9 @@ class AiChatbotServiceImplTest {
         assertThat(turn2RequestCaptor.getValue().history()).isEqualTo(turn1History);
 
         ArgumentCaptor<GuestChatSession> turn2SessionCaptor = ArgumentCaptor.forClass(GuestChatSession.class);
-        verify(guestChatSessionRepository).save(
+        verify(guestChatSessionRepository).saveTurn(
                 eq("guest-sid-2"),
+                any(),
                 turn2SessionCaptor.capture(),
                 eq(Duration.ofMinutes(20))
         );
@@ -681,8 +684,9 @@ class AiChatbotServiceImplTest {
         );
 
         ArgumentCaptor<GuestChatSession> turn3SessionCaptor = ArgumentCaptor.forClass(GuestChatSession.class);
-        verify(guestChatSessionRepository).save(
+        verify(guestChatSessionRepository).saveTurn(
                 eq("guest-sid-3"),
+                any(),
                 turn3SessionCaptor.capture(),
                 eq(Duration.ofMinutes(20))
         );
@@ -699,6 +703,7 @@ class AiChatbotServiceImplTest {
     @Test
     @DisplayName("Không trừ lượt phiên Khách khi sia-ai-service gặp lỗi")
     void askGuestQuestion_WhenAiServiceFails_DoesNotConsumeTurn() {
+        when(guestChatSessionRepository.tryLockTurn(eq("guest-sid-err"), any())).thenReturn(true);
         when(guestChatSessionRepository.findBySessionId("guest-sid-err"))
                 .thenReturn(Optional.of(new GuestChatSession(1, List.of(
                         new AiServiceChatHistoryMessage("user", "Q1"),
@@ -714,12 +719,47 @@ class AiChatbotServiceImplTest {
         )).isInstanceOf(AiServiceException.class);
 
         verify(guestChatSessionRepository, never()).save(any(), any(), any());
+        verify(guestChatSessionRepository, never()).saveTurn(any(), any(), any(), any());
         verifyNoInteractions(conversationRepository, messageRepository, mongoTemplate);
+    }
+
+    @Test
+    void askGuestQuestion_UnlockFailurePreservesSuccessfulTurn() {
+        when(guestChatSessionRepository.tryLockTurn(eq("guest"), any())).thenReturn(true);
+        when(guestChatSessionRepository.findBySessionId("guest"))
+                .thenReturn(Optional.of(new GuestChatSession(2, List.of())));
+        when(guestChatSessionRepository.saveTurn(eq("guest"), any(), any(), any())).thenReturn(true);
+        when(aiServiceClient.chat(any())).thenReturn(new AiServiceChatResponse("Q3", "A3", List.of()));
+        doThrow(new DataAccessResourceFailureException("Redis unavailable"))
+                .when(guestChatSessionRepository).unlockTurn(eq("guest"), any());
+
+        var result = aiChatbotService.askGuestQuestion("guest", new SendAiMessageRequest("Q3", null));
+
+        assertThat(result.response().aiMessage().content()).isEqualTo("A3");
+        assertThat(result.response().remainingTurns()).isZero();
+        verify(guestChatSessionRepository).unlockTurn(eq("guest"), any());
+    }
+
+    @Test
+    void askGuestQuestion_UnlockFailurePreservesOriginalAiError() {
+        when(guestChatSessionRepository.tryLockTurn(eq("guest"), any())).thenReturn(true);
+        when(guestChatSessionRepository.findBySessionId("guest"))
+                .thenReturn(Optional.of(new GuestChatSession(2, List.of())));
+        AiServiceException failure = new AiServiceException(HttpStatus.GATEWAY_TIMEOUT, "Timeout");
+        when(aiServiceClient.chat(any())).thenThrow(failure);
+        doThrow(new DataAccessResourceFailureException("Redis unavailable"))
+                .when(guestChatSessionRepository).unlockTurn(eq("guest"), any());
+
+        assertThatThrownBy(() -> aiChatbotService.askGuestQuestion("guest", new SendAiMessageRequest("Q3", null)))
+                .isSameAs(failure);
+        verify(guestChatSessionRepository, never()).saveTurn(any(), any(), any(), any());
+        verify(guestChatSessionRepository).unlockTurn(eq("guest"), any());
     }
 
     @Test
     @DisplayName("Chặn lượt hỏi thứ 4 của phiên Khách với mã 429 Too Many Requests")
     void askGuestQuestion_WhenReachedMax3Turns_Throws429TooManyRequests() {
+        when(guestChatSessionRepository.tryLockTurn(eq("guest-sid-full"), any())).thenReturn(true);
         when(guestChatSessionRepository.findBySessionId("guest-sid-full"))
                 .thenReturn(Optional.of(new GuestChatSession(3, List.of(
                         new AiServiceChatHistoryMessage("user", "Q2"),
@@ -738,6 +778,7 @@ class AiChatbotServiceImplTest {
 
         verifyNoInteractions(aiServiceClient);
         verify(guestChatSessionRepository, never()).save(any(), any(), any());
+        verify(guestChatSessionRepository, never()).saveTurn(any(), any(), any(), any());
     }
 
     private static void setField(Object target, String fieldName, Object value) throws Exception {

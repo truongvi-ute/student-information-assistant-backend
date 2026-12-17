@@ -9,5 +9,11 @@ public interface GuestChatSessionRepository {
 
     Optional<GuestChatSession> findBySessionId(String sessionId);
 
+    boolean tryLockTurn(String sessionId, String turnId);
+
+    boolean saveTurn(String sessionId, String turnId, GuestChatSession session, Duration ttl);
+
+    void unlockTurn(String sessionId, String turnId);
+
     void deleteBySessionId(String sessionId);
 }

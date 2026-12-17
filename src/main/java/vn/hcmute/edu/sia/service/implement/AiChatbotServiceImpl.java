@@ -303,15 +303,31 @@ public class AiChatbotServiceImpl implements AiChatbotService {
     public GuestChatTurnResult askGuestQuestion(String sessionId, SendAiMessageRequest request) {
         ValidatedQuestion validated = validateQuestionAndResolveTopK(request);
 
-        Optional<GuestChatSession> existingSession = (sessionId != null && !sessionId.isBlank())
-                ? guestChatSessionRepository.findBySessionId(sessionId)
-                : Optional.empty();
-        String resolvedSessionId = existingSession.isPresent()
-                ? sessionId.strip()
-                : UUID.randomUUID().toString();
-        GuestChatSession currentSession = existingSession.orElseGet(
-                () -> new GuestChatSession(0, List.of())
-        );
+        if (sessionId == null || sessionId.isBlank()) {
+            return processGuestQuestion(validated, null, null);
+        }
+
+        String id = sessionId.strip();
+        String turnId = UUID.randomUUID().toString();
+        if (!guestChatSessionRepository.tryLockTurn(id, turnId)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Another guest question is being processed.");
+        }
+        try {
+            return processGuestQuestion(validated, id, turnId);
+        } finally {
+            try {
+                guestChatSessionRepository.unlockTurn(id, turnId);
+            } catch (DataAccessException exception) {
+                log.warn("Could not release guest chat lock: turnId={}", turnId, exception);
+            }
+        }
+    }
+
+    private GuestChatTurnResult processGuestQuestion(ValidatedQuestion validated, String sessionId, String turnId) {
+        Optional<GuestChatSession> existingSession = sessionId == null
+                ? Optional.empty()
+                : guestChatSessionRepository.findBySessionId(sessionId);
+        GuestChatSession currentSession = existingSession.orElseGet(() -> new GuestChatSession(0, List.of()));
 
         if (currentSession.usedTurns() >= GUEST_MAX_TURNS) {
             throw new ResponseStatusException(
@@ -350,11 +366,13 @@ public class AiChatbotServiceImpl implements AiChatbotService {
 
         int nextUsedTurns = currentSession.usedTurns() + 1;
         int remainingTurns = Math.max(0, GUEST_MAX_TURNS - nextUsedTurns);
-        guestChatSessionRepository.save(
-                resolvedSessionId,
-                new GuestChatSession(nextUsedTurns, updatedHistory),
-                GUEST_SESSION_TTL
-        );
+        GuestChatSession updatedSession = new GuestChatSession(nextUsedTurns, updatedHistory);
+        if (existingSession.isEmpty()) {
+            sessionId = UUID.randomUUID().toString();
+            guestChatSessionRepository.save(sessionId, updatedSession, GUEST_SESSION_TTL);
+        } else if (!guestChatSessionRepository.saveTurn(sessionId, turnId, updatedSession, GUEST_SESSION_TTL)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Guest session changed. Please try again.");
+        }
 
         AiMessageResponse studentMessage = new AiMessageResponse(
                 UUID.randomUUID().toString(),
@@ -378,7 +396,7 @@ public class AiChatbotServiceImpl implements AiChatbotService {
                 GUEST_MAX_TURNS,
                 remainingTurns
         );
-        return new GuestChatTurnResult(resolvedSessionId, response);
+        return new GuestChatTurnResult(sessionId, response);
     }
 
     private record ValidatedQuestion(String question, int topK) {}
