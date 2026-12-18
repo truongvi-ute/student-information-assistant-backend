@@ -15,7 +15,7 @@ env:
 
 jobs:
   stage-1-build:
-    name: "1. Build & Compile (Maven)"
+    name: "1. Package runtime JAR (Maven)"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -26,7 +26,14 @@ jobs:
           cache: maven
       - run: |
           chmod +x mvnw
-          ./mvnw -B test-compile
+          ./mvnw -B -ntp -DskipTests package
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: backend-runtime-jar
+          path: target/*.jar
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 5
 
   stage-2-lint:
     name: "2. Static Analysis (SpotBugs)"
@@ -138,6 +145,7 @@ jobs:
           path: trivy-fs.txt
 
   pr-image:
+    needs: stage-1-build
     name: PR Docker build, scan and health check
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -148,8 +156,13 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: backend-runtime-jar
+          path: ci-artifact
+      - run: test "$(find ci-artifact -maxdepth 1 -name '*.jar' | wc -l)" -eq 1
       - name: Build without AWS credentials
-        run: docker build -t "$ECR_REPOSITORY:pr" -f docker/Dockerfile .
+        run: docker build -t "$ECR_REPOSITORY:pr" -f docker/Dockerfile --build-arg JAR_SOURCE=ci-jar .
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
@@ -207,12 +220,17 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - id: meta
         run: echo "tag=sha-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: backend-runtime-jar
+          path: ci-artifact
+      - run: test "$(find ci-artifact -maxdepth 1 -name '*.jar' | wc -l)" -eq 1
       - name: Build local image
         env:
           TAG: ${{ steps.meta.outputs.tag }}
         run: |
           set -euo pipefail
-          docker build -t "$ECR_REPOSITORY:$TAG" -f docker/Dockerfile .
+          docker build -t "$ECR_REPOSITORY:$TAG" -f docker/Dockerfile --build-arg JAR_SOURCE=ci-jar .
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image

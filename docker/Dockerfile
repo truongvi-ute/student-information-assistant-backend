@@ -1,3 +1,4 @@
+ARG JAR_SOURCE=builder
 FROM maven:3.9.9-eclipse-temurin-21-alpine AS builder
 WORKDIR /build
 
@@ -7,12 +8,18 @@ RUN mvn -B dependency:go-offline
 COPY src src
 RUN mvn -B package -DskipTests
 
+# CI reuses the exact JAR produced by the Maven job. Local builds default to builder.
+FROM scratch AS ci-jar
+COPY ci-artifact/*.jar /build/target/
+
+FROM ${JAR_SOURCE} AS packaged
+
 FROM eclipse-temurin:21-jre-alpine AS runtime
 WORKDIR /app
 
 RUN addgroup -S sia && adduser -S -G sia sia
 
-COPY --from=builder /build/target/*.jar app.jar
+COPY --from=packaged /build/target/*.jar app.jar
 RUN chown -R sia:sia /app
 
 USER sia
