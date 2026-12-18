@@ -74,11 +74,13 @@ public class SecurityConfig {
                         ).permitAll()
                         .requestMatchers(
                                 HttpMethod.GET,
+                                "/api/health",
                                 "/api/documents/*/content",
                                 "/api/documents/*/preview",
                                 "/api/documents/*/download"
                         ).permitAll()
 
+                        .requestMatchers(HttpMethod.HEAD, "/api/health").permitAll()
                         .anyRequest().authenticated()
                 )
 

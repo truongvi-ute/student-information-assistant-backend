@@ -164,42 +164,52 @@ public class AccountServiceImpl implements AccountService {
     }
 
     private void changeAvatar(UUID accountId, AvatarFile avatar) {
-        ReentrantLock lock = avatarLock(accountId);
-        lock.lock();
-        boolean releaseAfterTransaction = false;
-        try {
+        try (AvatarChange change = new AvatarChange(avatarLock(accountId))) {
             if (TransactionSynchronizationManager.isSynchronizationActive()) {
                 AvatarFile previous = loadPreviousAvatar(accountId);
                 if (previous == null && avatar == null) {
                     return;
                 }
-                releaseAfterCompletion(accountId, previous, lock);
-                releaseAfterTransaction = true;
+                change.holdUntilCompletion(() -> saveAvatar(accountId, previous), accountId);
             }
             saveAvatar(accountId, avatar);
-        } finally {
-            if (!releaseAfterTransaction) {
-                lock.unlock();
-            }
         }
     }
 
-    private void releaseAfterCompletion(UUID accountId, AvatarFile previous, ReentrantLock lock) {
-        // Khóa dòng PostgreSQL đã được nhả khi bắt đầu khôi phục ảnh trên RustFS.
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            @Override
-            public void afterCompletion(int status) {
-                try {
-                    if (status == STATUS_ROLLED_BACK) {
-                        saveAvatar(accountId, previous);
+    // Transfer ownership only after Spring accepts the synchronization.
+    private static final class AvatarChange implements AutoCloseable {
+        private final ReentrantLock lock;
+        private boolean deferred;
+
+        AvatarChange(ReentrantLock lock) {
+            this.lock = lock;
+            lock.lock();
+        }
+
+        void holdUntilCompletion(Runnable restore, UUID accountId) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCompletion(int status) {
+                    try {
+                        if (status == STATUS_ROLLED_BACK) {
+                            restore.run();
+                        }
+                    } catch (RuntimeException exception) {
+                        log.error("Could not restore avatar for account {}", accountId, exception);
+                    } finally {
+                        lock.unlock();
                     }
-                } catch (RuntimeException exception) {
-                    log.error("Could not restore avatar for account {}", accountId, exception);
-                } finally {
-                    lock.unlock();
                 }
+            });
+            deferred = true;
+        }
+
+        @Override
+        public void close() {
+            if (!deferred) {
+                lock.unlock();
             }
-        });
+        }
     }
 
     private AvatarFile loadPreviousAvatar(UUID accountId) {

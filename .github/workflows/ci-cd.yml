@@ -1,0 +1,275 @@
+name: Backend CI/CD (6 Stages)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION || 'ap-southeast-1' }}
+  ECR_REPOSITORY: sia-backend
+
+jobs:
+  stage-1-build:
+    name: "1. Package runtime JAR (Maven)"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - run: |
+          chmod +x mvnw
+          ./mvnw -B -ntp -DskipTests package
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: backend-runtime-jar
+          path: target/*.jar
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 5
+
+  stage-2-lint:
+    name: "2. Static Analysis (SpotBugs)"
+    needs: stage-1-build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - run: |
+          chmod +x mvnw
+          ./mvnw -B test-compile spotbugs:check
+      - if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: backend-spotbugs-report
+          path: target/spotbugsXml.xml
+
+  stage-3-test:
+    name: "3. Unit & Integration Tests + JaCoCo"
+    needs: stage-2-lint
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: sia_test_password
+          POSTGRES_DB: sia_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd="pg_isready -U postgres"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+      mongo:
+        image: mongo:8.0
+        ports: ["27017:27017"]
+        options: >-
+          --health-cmd="mongosh --quiet --eval 'db.adminCommand({ping:1}).ok'"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+      redis:
+        image: redis:7.4
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      DB_URL: jdbc:postgresql://localhost:5432/sia_test
+      DB_USERNAME: postgres
+      DB_PASSWORD: sia_test_password
+      TEST_POSTGRES_REQUIRED: "true"
+      SPRING_DATA_MONGODB_URI: mongodb://localhost:27017/sia_test
+      SPRING_MONGODB_URI: mongodb://localhost:27017/sia_test
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - run: |
+          chmod +x mvnw
+          ./mvnw -B test
+      - if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: backend-jacoco-report
+          path: |
+            target/site/jacoco/
+            target/surefire-reports/TEST-*.xml
+
+  stage-4-security:
+    name: "4. Secrets and dependencies"
+    needs: stage-3-test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_COMMENTS: "false"
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          output: trivy-fs.txt
+      - if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ${{ env.ECR_REPOSITORY }}-fs
+          path: trivy-fs.txt
+
+  pr-image:
+    needs: stage-1-build
+    name: PR Docker build, scan and health check
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: backend-runtime-jar
+          path: ci-artifact
+      - run: test "$(find ci-artifact -maxdepth 1 -name '*.jar' | wc -l)" -eq 1
+      - name: Build without AWS credentials
+        run: docker build -t "$ECR_REPOSITORY:pr" -f docker/Dockerfile --build-arg JAR_SOURCE=ci-jar .
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ env.ECR_REPOSITORY }}:pr
+          scanners: vuln
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - name: Test container health on an isolated runner network
+        run: |
+          set -euo pipefail
+          docker network create --internal checks
+          opts=(--network checks --health-interval 5s --health-retries 15)
+          export DB_PASSWORD JWT_SECRET AI_SERVICE_INTERNAL_API_KEY
+          DB_PASSWORD=$(openssl rand -hex 24)
+          JWT_SECRET=$(openssl rand -hex 48)
+          AI_SERVICE_INTERNAL_API_KEY=$(openssl rand -hex 32)
+          docker run -d --name postgres --network checks -e POSTGRES_PASSWORD="$DB_PASSWORD" -e POSTGRES_DB=sia_test postgres:17.11
+          docker run -d --name mongo --network checks mongo:8.0
+          docker run -d --name redis --network checks redis:7.4-alpine
+          for i in {1..45}; do
+            if docker exec postgres pg_isready -h 127.0.0.1 -U postgres -d sia_test; then break; fi
+            sleep 2
+          done
+          docker exec -i postgres psql -X -1 -v ON_ERROR_STOP=1 -U postgres -d sia_test < src/main/resources/db/schema.sql
+          opts+=(-e DB_PASSWORD -e JWT_SECRET -e AI_SERVICE_INTERNAL_API_KEY -e REDIS_HOST=redis
+                 -e DB_URL=jdbc:postgresql://postgres:5432/sia_test -e MONGODB_URI=mongodb://mongo:27017/sia_test
+                 -e AI_SERVICE_RECOVERY_ENABLED=false -e JPA_SHOW_SQL=false)
+          docker run -d --name app "${opts[@]}" "$ECR_REPOSITORY:pr"
+          uid=$(docker exec app id -u)
+          [[ "$uid" =~ ^[1-9][0-9]*$ ]]
+          for i in {1..60}; do
+            state=$(docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' app)
+            case "$state" in
+              'running healthy') echo "Healthy: $ECR_REPOSITORY"; exit 0 ;;
+              'running starting') sleep 3 ;;
+              *) break ;;
+            esac
+          done
+          docker inspect -f '{{json .State.Health}}' app
+          docker logs --tail 60 app
+          exit 1
+
+  stage-5-package:
+    name: "5. Build, scan and publish image"
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: stage-4-security
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - id: meta
+        run: echo "tag=sha-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: backend-runtime-jar
+          path: ci-artifact
+      - run: test "$(find ci-artifact -maxdepth 1 -name '*.jar' | wc -l)" -eq 1
+      - name: Build local image
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          docker build -t "$ECR_REPOSITORY:$TAG" -f docker/Dockerfile --build-arg JAR_SOURCE=ci-jar .
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ env.ECR_REPOSITORY }}:${{ steps.meta.outputs.tag }}
+          scanners: vuln
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          output: trivy-image.txt
+      - if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ${{ env.ECR_REPOSITORY }}-image
+          path: trivy-image.txt
+      - uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Push scanned image to private ECR
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          account=$(aws sts get-caller-identity --query Account --output text)
+          registry="$account.dkr.ecr.$AWS_REGION.amazonaws.com"
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          docker tag "$ECR_REPOSITORY:$TAG" "$registry/$ECR_REPOSITORY:$TAG"
+          docker push "$registry/$ECR_REPOSITORY:$TAG"
+
+  stage-6-deploy:
+    name: "6. Deploy via SSM"
+    needs: stage-5-package
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/rollback.yml
+    with:
+      image_tag: ${{ needs.stage-5-package.outputs.tag }}
+    secrets:
+      AWS_ROLE_ARN: ${{ secrets.AWS_ROLE_ARN }}
+      EC2_INSTANCE_ID: ${{ secrets.EC2_INSTANCE_ID }}
