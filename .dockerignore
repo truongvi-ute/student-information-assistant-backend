@@ -1,0 +1,9 @@
+.git
+.mvn/timing.properties
+target
+.env
+.env.*
+.vscode
+.idea
+.github
+ops
