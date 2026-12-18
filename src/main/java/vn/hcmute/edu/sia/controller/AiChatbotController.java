@@ -3,7 +3,6 @@ package vn.hcmute.edu.sia.controller;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
-import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
@@ -74,13 +73,7 @@ public class AiChatbotController {
             HttpServletRequest httpRequest
     ) {
         String sessionId = readGuestSessionCookie(httpRequest);
-        GuestChatSessionResponse response = aiChatbotService.getGuestSession(sessionId);
-        if (sessionId != null && !response.active()) {
-            return ResponseEntity.ok()
-                    .header(HttpHeaders.SET_COOKIE, expiredGuestSessionCookie().toString())
-                    .body(response);
-        }
-        return ResponseEntity.ok(response);
+        return ResponseEntity.ok(aiChatbotService.getGuestSession(sessionId));
     }
 
     @PostMapping("/guest/messages")
@@ -172,16 +165,6 @@ public class AiChatbotController {
                 .secure(cookieSecure)
                 .sameSite(cookieSameSite)
                 .path(GUEST_COOKIE_PATH)
-                .build();
-    }
-
-    private ResponseCookie expiredGuestSessionCookie() {
-        return ResponseCookie.from(guestCookieName, "")
-                .httpOnly(true)
-                .secure(cookieSecure)
-                .sameSite(cookieSameSite)
-                .path(GUEST_COOKIE_PATH)
-                .maxAge(Duration.ZERO)
                 .build();
     }
 
