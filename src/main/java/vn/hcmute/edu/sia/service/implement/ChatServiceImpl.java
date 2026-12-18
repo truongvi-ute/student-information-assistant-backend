@@ -1,5 +1,6 @@
 package vn.hcmute.edu.sia.service.implement;
 
+import lombok.extern.slf4j.Slf4j;
 import org.bson.Document;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
@@ -48,6 +49,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Service
+@Slf4j
 public class ChatServiceImpl implements ChatService {
     private static final String USER_QUEUE_MESSAGES = "/queue/messages";
     private static final String USER_QUEUE_READ_RECEIPTS = "/queue/read-receipts";
@@ -299,9 +301,14 @@ public class ChatServiceImpl implements ChatService {
             String partnerIdStr = currentUser.getRole() == AccountRole.STUDENT
                     ? c.getAdvisorId()
                     : c.getStudentId();
+            if (partnerIdStr == null) {
+                continue;
+            }
             try {
                 partnerIds.add(UUID.fromString(partnerIdStr));
-            } catch (Exception ignored) {}
+            } catch (IllegalArgumentException invalidId) {
+                log.debug("Skipping a conversation with an invalid partner identifier");
+            }
         }
 
         if (partnerIds.isEmpty()) {

@@ -14,6 +14,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpStatus;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.server.ResponseStatusException;
 import vn.hcmute.edu.sia.dto.internal.AvatarFile;
 import vn.hcmute.edu.sia.entity.Account;
@@ -42,6 +44,29 @@ class AccountAvatarTest {
             accounts, profiles, mock(StudentProfileRepository.class), mock(MajorRepository.class),
             mock(EducationSystemRepository.class), mock(CohortRepository.class),
             chat, storage, new AvatarUploadValidator());
+
+    @ParameterizedTest
+    @ValueSource(ints = {TransactionSynchronization.STATUS_ROLLED_BACK, TransactionSynchronization.STATUS_COMMITTED})
+    void avatarLockAndRestoreFollowTransactionCompletion(int status) throws IOException {
+        UUID id = account(AccountRole.STUDENT, AccountAccessStatus.ACTIVE);
+        AvatarFile prior = new AvatarFile("image/png", image("png"));
+        when(storage.load(id)).thenReturn(prior);
+        java.util.concurrent.locks.ReentrantLock lock = ReflectionTestUtils.invokeMethod(service, "avatarLock", id);
+        assertThat(lock).isNotNull();
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            service.deleteAvatar(id);
+            verify(storage).delete(id);
+            assertThat(lock.isHeldByCurrentThread()).isTrue();
+            var callbacks = TransactionSynchronizationManager.getSynchronizations();
+            assertThat(callbacks).hasSize(1);
+            callbacks.get(0).afterCompletion(status);
+            assertThat(lock.isLocked()).isFalse();
+            verify(storage, times(status == TransactionSynchronization.STATUS_ROLLED_BACK ? 1 : 0)).store(id, prior);
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+    }
 
     @ParameterizedTest
     @EnumSource(AccountRole.class)

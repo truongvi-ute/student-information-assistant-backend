@@ -74,6 +74,15 @@ class DocumentServiceImplTest {
     }
 
     @Test
+    void uploadDocumentRejectsNullBeforeFileStorage() {
+        when(accountRepository.findById(advisorId)).thenReturn(Optional.of(advisor));
+        assertThatThrownBy(() -> documentService.uploadDocument(advisorId, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("A non-empty document file is required");
+        org.mockito.Mockito.verifyNoInteractions(documentStorageService);
+    }
+
+    @Test
     @DisplayName("Upload tài liệu thành công với Advisor")
     void uploadDocument_Advisor_Success() throws IOException {
         UploadDocumentRequest request = new UploadDocumentRequest(file, "Quy chế đào tạo", "Mô tả", true);

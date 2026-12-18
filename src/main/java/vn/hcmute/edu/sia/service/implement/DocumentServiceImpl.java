@@ -61,9 +61,10 @@ public class DocumentServiceImpl implements DocumentService {
             );
         }
 
-        String mimeType = documentUploadValidator.validateAndGetMimeType(
-                request == null ? null : request.file()
-        );
+        if (request == null) {
+            throw new IllegalArgumentException("A non-empty document file is required");
+        }
+        String mimeType = documentUploadValidator.validateAndGetMimeType(request.file());
 
         String description = DocumentUploadValidator.requireDescription(request.description());
         StoredDocumentFile storedFile;
