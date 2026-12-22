@@ -1,5 +1,6 @@
 package vn.hcmute.edu.sia.service;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
@@ -15,7 +16,14 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 import javax.sql.DataSource;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.font.PDType1Font;
+import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -80,6 +88,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class DocumentRagRequestPostgresIntegrationTest {
 
     private static final String ONE_PENDING_INDEX_NAME = "uq_document_rag_requests_one_pending";
+    private static final byte[] SAMPLE_PDF_BYTES = createSamplePdfBytes("Sample valid PDF content");
+    private static final byte[] BLANK_PDF_BYTES = createSamplePdfBytes(null);
+    private static final String DOCX_MIME =
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
     @DynamicPropertySource
     static void registerPostgresTestSchema(DynamicPropertyRegistry registry) {
@@ -498,8 +510,98 @@ class DocumentRagRequestPostgresIntegrationTest {
         assertThat(documentRepository.findById(draft.getId()).orElseThrow().getDescription()).isEqualTo(updated);
     }
 
+    @Test
+    void uploadRejectsCorruptAndBlankFilesWithoutStoringAndAcceptsTableOnlyDocx() throws Exception {
+        MockMvc mvc = MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).build();
+        String token = "Bearer " + tokens.issue(advisor).accessToken();
+
+        MockMultipartFile cutPdf = new MockMultipartFile(
+                "file", "cut.pdf", "application/pdf", "%PDF-1.4\ntruncated".getBytes(StandardCharsets.UTF_8));
+        MockMultipartFile blankPdf = new MockMultipartFile(
+                "file", "blank.pdf", "application/pdf", BLANK_PDF_BYTES);
+        MockMultipartFile badXmlDocx = new MockMultipartFile(
+                "file", "badxml.docx", DOCX_MIME, createDocxBytes("<broken>"));
+        MockMultipartFile blankDocx = new MockMultipartFile(
+                "file", "blank.docx", DOCX_MIME,
+                createDocxBytes("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                        + "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">"
+                        + "<w:body><w:p><w:r><w:t>   </w:t></w:r></w:p></w:body></w:document>"));
+        MockMultipartFile wrongRootDocx = new MockMultipartFile(
+                "file", "wrong-root.docx", DOCX_MIME,
+                createDocxBytes("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                        + "<root xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">"
+                        + "<w:t>wrong root</w:t></root>"));
+        MockMultipartFile badNsDocx = new MockMultipartFile(
+                "file", "bad-ns.docx", DOCX_MIME,
+                createDocxBytes("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                        + "<w:document xmlns:w=\"http://example.com/fake\">"
+                        + "<w:body><w:p><w:r><w:t>fake</w:t></w:r></w:p></w:body></w:document>"));
+
+        for (MockMultipartFile invalid : List.of(cutPdf, blankPdf, badXmlDocx, blankDocx, wrongRootDocx, badNsDocx)) {
+            mvc.perform(multipart("/api/documents").file(invalid)
+                            .param("title", "Invalid file")
+                            .param("description", "Valid description")
+                            .header("Authorization", token))
+                    .andExpect(status().isBadRequest());
+        }
+
+        verify(documentStorageService, never()).store(any(), any());
+        assertThat(documentRepository.count()).isZero();
+
+        MockMultipartFile tableOnlyDocx = new MockMultipartFile(
+                "file", "table-only.docx", DOCX_MIME,
+                createDocxBytes("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                        + "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">"
+                        + "<w:body><w:tbl><w:tr><w:tc><w:p><w:r><w:t>Quy định trong bảng</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>"));
+        when(documentStorageService.store(any(), any())).thenReturn(new StoredDocumentFile(
+                "documents/table-only.docx", "table-only.docx", DOCX_MIME, tableOnlyDocx.getSize(), "d".repeat(64)));
+
+        mvc.perform(multipart("/api/documents").file(tableOnlyDocx)
+                        .param("title", "Table only DOCX")
+                        .param("description", "Valid description")
+                        .header("Authorization", token))
+                .andExpect(status().isCreated());
+        assertThat(documentRepository.count()).isEqualTo(1);
+    }
+
     private MockMultipartFile pdf(String name) {
-        return new MockMultipartFile("file", name, "application/pdf", "%PDF-1.4 test".getBytes(StandardCharsets.UTF_8));
+        return new MockMultipartFile("file", name, "application/pdf", SAMPLE_PDF_BYTES);
+    }
+
+    private static byte[] createSamplePdfBytes(String text) {
+        try (PDDocument doc = new PDDocument(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            PDPage page = new PDPage();
+            doc.addPage(page);
+            if (text != null) {
+                try (PDPageContentStream stream = new PDPageContentStream(doc, page)) {
+                    stream.beginText();
+                    stream.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 12);
+                    stream.newLineAtOffset(72, 720);
+                    stream.showText(text);
+                    stream.endText();
+                }
+            }
+            doc.save(out);
+            return out.toByteArray();
+        } catch (IOException exception) {
+            throw new IllegalStateException("Could not build sample PDF for tests", exception);
+        }
+    }
+
+    private static byte[] createDocxBytes(String documentXml) throws IOException {
+        try (ByteArrayOutputStream out = new ByteArrayOutputStream();
+             ZipOutputStream zip = new ZipOutputStream(out)) {
+            zip.putNextEntry(new ZipEntry("[Content_Types].xml"));
+            zip.write("<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"/>"
+                    .getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+
+            zip.putNextEntry(new ZipEntry("word/document.xml"));
+            zip.write(documentXml.getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+            zip.finish();
+            return out.toByteArray();
+        }
     }
 
     private StoredDocumentFile storedFile(MockMultipartFile file, String checksum) {
