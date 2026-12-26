@@ -57,7 +57,7 @@ public class GlobalExceptionHandler {
                 }
                 return buildErrorResponse(
                         HttpStatus.PAYLOAD_TOO_LARGE,
-                        "Document size must not exceed 20 MiB."
+                        "Document size must not exceed 50 MB."
                 );
         }
 

@@ -152,7 +152,7 @@ CREATE TABLE documents (
 	CONSTRAINT uq_documents_storage_path UNIQUE (storage_path),
 
 	CONSTRAINT chk_documents_size_bytes
-		CHECK (size_bytes > 0 AND size_bytes <= 20971520),
+		CHECK (size_bytes > 0 AND size_bytes <= 50000000),
 
 	CONSTRAINT chk_documents_rag_status
 		CHECK (rag_status IN (

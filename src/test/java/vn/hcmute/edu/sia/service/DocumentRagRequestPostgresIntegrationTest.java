@@ -1,5 +1,6 @@
 package vn.hcmute.edu.sia.service;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
@@ -15,10 +16,14 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.HttpStatus;
@@ -66,6 +71,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
@@ -302,6 +308,43 @@ class DocumentRagRequestPostgresIntegrationTest {
         verify(documentStorageService).delete(doc.getStoragePath());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"pdf", "docx"})
+    void uploadAcceptsExactlyFiftyMB(String extension) throws Exception {
+        MockMvc mvc = MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).build();
+        var file = spy(extension.equals("pdf") ? pdf("limit.pdf") : docx());
+        when(file.getSize()).thenReturn(50_000_000L);
+        var stored = storedFile(file, "a".repeat(64));
+        when(documentStorageService.store(file, file.getContentType())).thenReturn(stored);
+
+        mvc.perform(multipart("/api/documents")
+                        .file(file).param("title", "Quy chế").param("description", "Mô tả")
+                        .header("Authorization", "Bearer " + tokens.issue(advisor).accessToken()))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.sizeBytes").value(50_000_000))
+                .andExpect(jsonPath("$.lifecycleStatus").value("DRAFT"))
+                .andExpect(jsonPath("$.ragStatus").value("NOT_INDEXED"));
+
+        assertThat(documentRepository.findAll()).extracting(Document::getSizeBytes).containsExactly(50_000_000L);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"pdf", "docx"})
+    void uploadRejectsOneByteOverFiftyMBBeforeStorage(String extension) throws Exception {
+        MockMvc mvc = MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).build();
+        var file = spy(extension.equals("pdf") ? pdf("limit.pdf") : docx());
+        when(file.getSize()).thenReturn(50_000_001L);
+
+        mvc.perform(multipart("/api/documents")
+                        .file(file).param("title", "Quy chế").param("description", "Mô tả")
+                        .header("Authorization", "Bearer " + tokens.issue(advisor).accessToken()))
+                .andExpect(status().is(413))
+                .andExpect(jsonPath("$.message").value("Document size must not exceed 50 MB."));
+
+        verify(documentStorageService, never()).store(any(), any());
+        assertThat(documentRepository.count()).isZero();
+    }
+
     @Test
     void concurrentUploadsWithDifferentNamesAndOwnersKeepOnlyOneFile() throws Exception {
         MockMvc mvc = MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).build();
@@ -502,9 +545,21 @@ class DocumentRagRequestPostgresIntegrationTest {
         return new MockMultipartFile("file", name, "application/pdf", "%PDF-1.4 test".getBytes(StandardCharsets.UTF_8));
     }
 
+    private MockMultipartFile docx() throws IOException {
+        var bytes = new ByteArrayOutputStream();
+        try (var zip = new ZipOutputStream(bytes)) {
+            zip.putNextEntry(new ZipEntry("[Content_Types].xml"));
+            zip.write("<Types/>".getBytes(StandardCharsets.UTF_8));
+            zip.putNextEntry(new ZipEntry("word/document.xml"));
+            zip.write("<document/>".getBytes(StandardCharsets.UTF_8));
+        }
+        return new MockMultipartFile("file", "limit.docx",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document", bytes.toByteArray());
+    }
+
     private StoredDocumentFile storedFile(MockMultipartFile file, String checksum) {
         return new StoredDocumentFile("documents/" + file.getOriginalFilename(), file.getOriginalFilename(),
-                "application/pdf", file.getSize(), checksum);
+                file.getContentType(), file.getSize(), checksum);
     }
 
     @Test

@@ -28,7 +28,7 @@ import vn.hcmute.edu.sia.enums.RagStatus;
 @Table(name = "documents")
 public class Document {
 
-    private static final long MAX_SIZE_BYTES = 20_971_520L;
+    public static final long MAX_SIZE_BYTES = 50_000_000L;
 
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
@@ -104,7 +104,7 @@ public class Document {
             throw new IllegalArgumentException("Only an advisor can upload a document");
         }
         if (sizeBytes <= 0 || sizeBytes > MAX_SIZE_BYTES) {
-            throw new IllegalArgumentException("Document size must be between 1 byte and 20 MiB");
+            throw new IllegalArgumentException("Document size must be between 1 byte and 50 MB");
         }
         if (checksumSha256 == null || !checksumSha256.matches("[0-9a-fA-F]{64}")) {
             throw new IllegalArgumentException("SHA-256 checksum must contain exactly 64 hexadecimal characters");
